@@ -1,0 +1,748 @@
+// 키움증권 REST API 프록시 + 정적 파일 서버 (외부 의존성 없음, Node 18+)
+// APP KEY / SECRET 은 서버에만 두고 브라우저로 노출하지 않습니다.
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+// ---------- .env 로드 ----------
+function loadEnv(file) {
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+    if (!m || line.trim().startsWith('#')) continue;
+    let v = m[2];
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    if (process.env[m[1]] === undefined) process.env[m[1]] = v;
+  }
+}
+loadEnv(path.join(__dirname, '.env'));
+
+const APP_KEY = process.env.KIWOOM_APP_KEY;
+const SECRET_KEY = process.env.KIWOOM_SECRET_KEY;
+const MODE = (process.env.KIWOOM_MODE || 'real').toLowerCase();
+const PORT = Number(process.env.PORT) || 3000;
+const BASE_URL = MODE === 'mock' ? 'https://mockapi.kiwoom.com' : 'https://api.kiwoom.com';
+
+if (!APP_KEY || !SECRET_KEY) {
+  console.error('[오류] .env 파일에 KIWOOM_APP_KEY / KIWOOM_SECRET_KEY 를 설정하세요. (.env.example 참고)');
+  process.exit(1);
+}
+
+// ---------- 토큰 관리 ----------
+let tokenCache = { token: null, expiresAt: 0 };
+
+function parseKiwoomDate(s) {
+  // "20261226153000" -> Date
+  if (!s || s.length < 14) return null;
+  const d = new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}+09:00`);
+  return isNaN(d) ? null : d;
+}
+
+async function getToken(force = false) {
+  if (!force && tokenCache.token && Date.now() < tokenCache.expiresAt - 60_000) return tokenCache.token;
+
+  const res = await fetch(`${BASE_URL}/oauth2/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json;charset=UTF-8' },
+    body: JSON.stringify({ grant_type: 'client_credentials', appkey: APP_KEY, secretkey: SECRET_KEY }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.token) {
+    throw new Error(`토큰 발급 실패 (HTTP ${res.status}): ${data.return_msg || JSON.stringify(data)}`);
+  }
+  const exp = parseKiwoomDate(data.expires_dt);
+  tokenCache = { token: data.token, expiresAt: exp ? exp.getTime() : Date.now() + 6 * 3600_000 };
+  return tokenCache.token;
+}
+
+// ---------- TR 호출 (연속조회 지원) ----------
+// TR 한 페이지 호출. 다음 페이지가 있으면 contYn='Y' 와 nextKey 를 돌려줌
+async function callTrPage(endpoint, apiId, body, contYn = 'N', nextKey = '') {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const token = await getToken();
+    const res = await fetch(`${BASE_URL}${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json;charset=UTF-8',
+        authorization: `Bearer ${token}`,
+        'api-id': apiId,
+        'cont-yn': contYn,
+        'next-key': nextKey,
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || (data.return_code !== undefined && Number(data.return_code) !== 0)) {
+      // 토큰 만료 등은 한 번 재발급 후 재시도
+      if (attempt === 0 && (res.status === 401 || /token|토큰/i.test(data.return_msg || ''))) {
+        tokenCache.token = null;
+        continue;
+      }
+      throw new Error(`${apiId} 조회 실패 (HTTP ${res.status}): ${data.return_msg || JSON.stringify(data)}`);
+    }
+    return { data, contYn: res.headers.get('cont-yn') || 'N', nextKey: res.headers.get('next-key') || '' };
+  }
+}
+
+// 연속조회를 이어 붙여 한 번에 받음
+// stop(list): true 를 반환하면 연속조회를 중단 (차트처럼 필요한 만큼만 받을 때)
+async function callTr(endpoint, apiId, body, { listKey, maxPages = 20, stop } = {}) {
+  let contYn = 'N';
+  let nextKey = '';
+  let first = null;
+  const list = [];
+
+  for (let page = 0; page < maxPages; page++) {
+    const r = await callTrPage(endpoint, apiId, body, contYn, nextKey);
+    if (!first) first = r.data;
+    if (listKey && Array.isArray(r.data[listKey])) list.push(...r.data[listKey]);
+    ({ contYn, nextKey } = r);
+    if (contYn !== 'Y' || !listKey) break;
+    if (stop && stop(list)) break;
+  }
+  if (listKey && first) first[listKey] = list;
+  return first;
+}
+
+// ---------- 숫자 정리 ----------
+// 키움 응답은 "000000012345", "+00012.34", "-0000500" 같은 문자열
+const num = (v) => {
+  if (v === undefined || v === null || v === '') return 0;
+  const n = Number(String(v).replace(/,/g, '').trim());
+  return Number.isFinite(n) ? n : 0;
+};
+
+async function getPortfolio() {
+  // kt00018: 계좌평가잔고내역요청
+  const bal = await callTr('/api/dostk/acnt', 'kt00018', { qry_tp: '1', dmst_stex_tp: 'KRX' }, { listKey: 'acnt_evlt_remn_indv_tot' });
+
+  // kt00001: 예수금상세현황요청 (실패해도 잔고는 보여줌)
+  let deposit = null;
+  try {
+    const dep = await callTr('/api/dostk/acnt', 'kt00001', { qry_tp: '3' });
+    deposit = {
+      cash: num(dep.entr),             // 예수금
+      d2: num(dep.d2_entra),           // D+2 추정예수금
+      orderable: num(dep.ord_alow_amt) // 주문가능금액
+    };
+  } catch (e) {
+    console.warn('[경고] 예수금 조회 실패:', e.message);
+  }
+
+  const holdings = (bal.acnt_evlt_remn_indv_tot || []).map((h) => ({
+    code: String(h.stk_cd || '').replace(/^A/, ''),
+    name: (h.stk_nm || '').trim(),
+    qty: num(h.rmnd_qty),
+    sellableQty: num(h.trde_able_qty),
+    avgPrice: num(h.pur_pric),
+    curPrice: Math.abs(num(h.cur_prc)),
+    prevClose: Math.abs(num(h.pred_close_pric)),
+    buyAmount: num(h.pur_amt),
+    evalAmount: num(h.evlt_amt),
+    profit: num(h.evltv_prft),
+    profitRate: num(h.prft_rt),
+    weight: num(h.poss_rt),
+  })).filter((h) => h.qty > 0);
+
+  return {
+    summary: {
+      totalBuy: num(bal.tot_pur_amt),
+      totalEval: num(bal.tot_evlt_amt),
+      totalProfit: num(bal.tot_evlt_pl),
+      totalRate: num(bal.tot_prft_rt),
+      estimatedAsset: num(bal.prsm_dpst_aset_amt),
+    },
+    deposit,
+    holdings,
+  };
+}
+
+async function getUsPortfolio() {
+  // ust21070: 미국주식 원장잔고확인 (거래소/종목 미입력 시 전체)
+  const bal = await callTr('/api/us/acnt', 'ust21070', { stex_tp: '', stk_cd: '' }, { listKey: 'result_list' });
+
+  // ust21110: 해외주식 예수금 (실패해도 잔고는 보여줌)
+  let deposit = null;
+  try {
+    const dep = await callTr('/api/us/acnt', 'ust21110', {});
+    const usd = (dep.result_list || []).find((r) => r.crnc_code === 'USD') || {};
+    deposit = {
+      usd: num(usd.fc_entra),             // 외화예수금
+      usdOrderable: num(usd.fc_ord_alowa) // 외화주문가능금액
+    };
+  } catch (e) {
+    console.warn('[경고] 해외 예수금 조회 실패:', e.message);
+  }
+
+  const holdings = (bal.result_list || []).map((h) => ({
+    code: String(h.stk_cd || '').trim(),
+    name: (h.frgn_stk_nm || '').trim(),
+    exchange: (h.stex_nm || '').trim(),
+    currency: h.crnc_code || 'USD',
+    // qty 는 '결제기준수량'이라 미결제(최근 매수) 분이 빠짐 → 보유수량(poss_qty) 사용
+    qty: num(h.poss_qty) || num(h.qty),
+    settledQty: num(h.qty),
+    sellableQty: num(h.sell_alowq),
+    avgPrice: num(h.frgn_stk_book_uv),
+    curPrice: num(h.now_pric),
+    buyAmount: num(h.frgn_stk_book_amt),
+    evalAmount: num(h.evlt_amt),
+    profit: num(h.pl_amt),
+    profitRate: num(h.pl_rt),
+    buyKrw: num(h.frgn_stk_book_amt_krw),
+    evalKrw: num(h.evlt_amt_krw),
+    profitKrw: num(h.pl_amt_krw),
+    fxRate: num(h.exch_rate),
+  })).filter((h) => h.qty > 0);
+
+  return {
+    summary: {
+      currency: bal.crnc_code || 'USD',
+      totalBuy: num(bal.tot_prch_amt),
+      totalEval: num(bal.tot_evlt_amt),
+      totalProfit: num(bal.tot_pl_amt),
+      totalRate: num(bal.tot_pl_rt),
+      todayProfit: num(bal.tdy_pl_amt),
+      totalBuyKrw: num(bal.tot_prch_amt_krw),
+      totalEvalKrw: num(bal.tot_evlt_amt_krw),
+      totalProfitKrw: num(bal.tot_pl_amt_krw),
+      fxRate: holdings[0]?.fxRate || 0,
+    },
+    deposit,
+    holdings,
+  };
+}
+
+async function getAll() {
+  const [dom, us] = await Promise.allSettled([getPortfolio(), getUsPortfolio()]);
+  if (dom.status === 'rejected' && us.status === 'rejected') throw dom.reason;
+
+  const domestic = dom.status === 'fulfilled' ? dom.value : { error: dom.reason.message };
+  const overseas = us.status === 'fulfilled' ? us.value : { error: us.reason.message };
+  if (overseas.error) console.warn('[경고] 미국주식 조회 실패:', overseas.error);
+
+  // 국내 + 미국(원화 환산) 합계
+  const buy = (domestic.summary?.totalBuy || 0) + (overseas.summary?.totalBuyKrw || 0);
+  const evl = (domestic.summary?.totalEval || 0) + (overseas.summary?.totalEvalKrw || 0);
+  const pl = (domestic.summary?.totalProfit || 0) + (overseas.summary?.totalProfitKrw || 0);
+
+  return {
+    mode: MODE,
+    fetchedAt: new Date().toISOString(),
+    combined: { totalBuy: buy, totalEval: evl, totalProfit: pl, totalRate: buy ? (pl / buy) * 100 : 0 },
+    domestic,
+    us: overseas,
+  };
+}
+
+// ---------- 차트 ----------
+// period: D(일봉) W(주봉) M(월봉) m5(5분봉)
+// 이동평균(최대 120봉) 계산용으로 화면 표시 기간보다 앞쪽 데이터를 더 받아옴
+const CHART_LOOKBACK_DAYS = { D: 400, W: 365 * 5, M: 365 * 20, m5: 3 };
+
+const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, '');
+const kstToday = () => new Date(Date.now() + 9 * 3600_000); // toISOString 이 KST 날짜가 되도록
+const daysAgo = (n) => ymd(new Date(kstToday().getTime() - n * 86400_000));
+const isoDate = (s) => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+// "YYYYMMDDHHmmss" → 벽시계 시간을 그대로 보이도록 UTC 기준 unix 초
+const wallClockSec = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12)) / 1000;
+
+function toBars(rows, { timeKey, volKey }) {
+  const bars = rows.map((r) => {
+    const t = String(r[timeKey] || '');
+    return {
+      time: t.length >= 12 ? wallClockSec(t) : isoDate(t),
+      open: Math.abs(num(r.open_pric)),
+      high: Math.abs(num(r.high_pric)),
+      low: Math.abs(num(r.low_pric)),
+      close: Math.abs(num(r.cur_prc)),
+      volume: num(r[volKey]),
+    };
+  }).filter((b) => b.close > 0 && String(b.time).length >= 8);
+  // 오래된 순으로 정렬 + 중복 제거
+  bars.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+  return bars.filter((b, i) => i === 0 || b.time !== bars[i - 1].time);
+}
+
+async function getDomesticChart(code, period) {
+  const from = daysAgo(CHART_LOOKBACK_DAYS[period]);
+  const today = ymd(kstToday());
+  const spec = {
+    D: ['ka10081', 'stk_dt_pole_chart_qry', { base_dt: today, upd_stkpc_tp: '1' }, 'dt', 'trde_qty'],
+    W: ['ka10082', 'stk_stk_pole_chart_qry', { base_dt: today, upd_stkpc_tp: '1' }, 'dt', 'trde_qty'],
+    M: ['ka10083', 'stk_mth_pole_chart_qry', { base_dt: today, upd_stkpc_tp: '1' }, 'dt', 'trde_qty'],
+    m5: ['ka10080', 'stk_min_pole_chart_qry', { tic_scope: '5', upd_stkpc_tp: '1', base_dt: today }, 'cntr_tm', 'trde_qty'],
+  }[period];
+  const [apiId, listKey, extra, timeKey, volKey] = spec;
+  // 응답은 최신 → 과거 순. 가장 오래된 행이 from 보다 이전이면 그만 받음
+  const data = await callTr('/api/dostk/chart', apiId, { stk_cd: code, ...extra }, {
+    listKey, maxPages: 10,
+    stop: (list) => list.length && String(list[list.length - 1][timeKey]).slice(0, 8) < from,
+  });
+  return { bars: toBars(data[listKey] || [], { timeKey, volKey }), currency: 'KRW' };
+}
+
+// 미국 종목의 거래소(ND/NY/NA) 캐시. 잔고 응답에는 "미국"만 나오므로 별도로 찾아야 함
+const usExchangeCache = new Map();
+
+async function findUsExchange(code) {
+  if (usExchangeCache.has(code)) return usExchangeCache.get(code);
+  // 1) 종목 조회 TR 로 거래소 확인
+  for (const stex of ['', 'ND', 'NY', 'NA']) {
+    try {
+      const info = await callTr('/api/us/stkinfo', 'usa10100', { stex_tp: stex, stk_cd: code });
+      if (info?.stex_tp && ['ND', 'NY', 'NA'].includes(info.stex_tp)) {
+        usExchangeCache.set(code, info.stex_tp);
+        return info.stex_tp;
+      }
+    } catch { /* 다음 거래소로 시도 */ }
+  }
+  return null;
+}
+
+async function getUsChart(code, period) {
+  const from = daysAgo(CHART_LOOKBACK_DAYS[period]);
+  const spec = {
+    D: ['usa06012', {}, 'dt', 'acc_trde_qty'],
+    W: ['usa06013', {}, 'dt', 'acc_trde_qty'],
+    M: ['usa06014', {}, 'dt', 'acc_trde_qty'],
+    m5: ['usa06011', { tic_scope: '5' }, 'cntr_tm', 'trde_qty'],
+  }[period];
+  const [apiId, extra, timeKey, volKey] = spec;
+
+  // strt_dt 는 이름과 달리 '기준일자': 이 날짜부터 과거 방향으로 100건씩 내려줌 (실계좌 확인)
+  const fetchWith = (stex) => callTr('/api/us/chart', apiId, {
+    stex_tp: stex, stk_cd: code, strt_dt: ymd(kstToday()), upd_stkpc_tp: '1', exrt_appl_tp: '0', ...extra,
+  }, {
+    listKey: 'result_list', maxPages: 10,
+    stop: (list) => list.length && String(list[list.length - 1][timeKey]).slice(0, 8) < from,
+  });
+
+  const stex = await findUsExchange(code);
+  // 찾은 거래소를 먼저, 데이터가 없으면 나머지 거래소도 시도
+  const candidates = [...new Set([stex, 'ND', 'NY', 'NA'].filter(Boolean))];
+  let lastErr = null;
+  for (const s of candidates) {
+    try {
+      const data = await fetchWith(s);
+      const bars = toBars(data.result_list || [], { timeKey, volKey });
+      if (bars.length) {
+        usExchangeCache.set(code, s);
+        return { bars, currency: 'USD', exchange: s };
+      }
+    } catch (e) { lastErr = e; }
+  }
+  if (lastErr) throw lastErr;
+  return { bars: [], currency: 'USD', exchange: stex };
+}
+
+// 같은 종목/주기를 짧은 시간에 반복 조회하지 않도록 1분 캐시
+const chartCache = new Map();
+async function getChart(market, code, period) {
+  const key = `${market}:${code}:${period}`;
+  const hit = chartCache.get(key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.data;
+  const data = market === 'us' ? await getUsChart(code, period) : await getDomesticChart(code, period);
+  chartCache.set(key, { at: Date.now(), data });
+  return data;
+}
+
+// ---------- 관심종목 ----------
+// 그룹 목록/종목코드만 주는 TR 이라 시세는 별도 조회
+async function getDomesticWatch() {
+  const g = await callTr('/api/dostk/watchlist', 'ka01300', {});
+  const groups = [];
+  for (const grp of g.nofi || []) {
+    const det = await callTr('/api/dostk/watchlist', 'ka01301', { arn_grp_id: grp.gcod });
+    groups.push({ id: grp.gcod, name: (grp.name || '').trim(), codes: (det.nofj || []).map((x) => String(x.cod2 || '').trim()).filter(Boolean) });
+  }
+
+  // ka10095: 여러 종목을 '|' 로 묶어 한 번에 시세 조회
+  const all = [...new Set(groups.flatMap((x) => x.codes))];
+  const quotes = new Map();
+  for (let i = 0; i < all.length; i += 50) {
+    const q = await callTr('/api/dostk/stkinfo', 'ka10095', { stk_cd: all.slice(i, i + 50).join('|') });
+    for (const r of q.atn_stk_infr || []) {
+      quotes.set(String(r.stk_cd).replace(/^A/, ''), {
+        code: String(r.stk_cd).replace(/^A/, ''),
+        name: (r.stk_nm || '').trim(),
+        curPrice: Math.abs(num(r.cur_prc)),
+        change: num(r.pred_pre),
+        changeRate: num(r.flu_rt),
+        volume: num(r.trde_qty),
+        open: Math.abs(num(r.open_pric)),
+        high: Math.abs(num(r.high_pric)),
+        low: Math.abs(num(r.low_pric)),
+      });
+    }
+  }
+  return groups.map((x) => ({ id: x.id, name: x.name, items: x.codes.map((c) => quotes.get(c) || { code: c, name: '', curPrice: 0, change: 0, changeRate: 0, volume: 0 }) }));
+}
+
+async function getUsWatch() {
+  const g = await callTr('/api/us/watchlist', 'usa20200', {});
+  const groups = [];
+  for (const grp of g.nofi || []) {
+    const det = await callTr('/api/us/watchlist', 'usa20201', { arn_grp_id: grp.gcod });
+    const items = (det.nofj || []).map((x) => ({ code: String(x.cod2 || '').trim(), stex: x.stex_tp })).filter((x) => x.code);
+    items.forEach((x) => { if (['ND', 'NY', 'NA'].includes(x.stex)) usExchangeCache.set(x.code, x.stex); }); // 차트 조회 시 재사용
+    groups.push({ id: grp.gcod, name: (grp.name || '').trim(), items });
+  }
+
+  // usa20100: 종목별 현재가 (미국 조회 TR 은 초당 5회 제한이라 순차 호출)
+  const quotes = new Map();
+  for (const { code, stex } of groups.flatMap((x) => x.items)) {
+    if (quotes.has(code)) continue;
+    try {
+      const r = await callTr('/api/us/mrkcond', 'usa20100', { stex_tp: stex, stk_cd: code });
+      quotes.set(code, {
+        code, exchange: stex,
+        name: (r.stk_nm || '').trim(),
+        curPrice: Math.abs(num(r.cur_prc)),
+        change: num(r.pred_pre),
+        changeRate: num(r.flu_rt),
+        volume: num(r.acc_trde_qty),
+        high52: Math.abs(num(r['52wk_hgst_pric'])),
+        low52: Math.abs(num(r['52wk_lwst_pric'])),
+        fromHigh52: num(r['52wk_hgst_pric_pre_rt']),
+      });
+    } catch (e) {
+      quotes.set(code, { code, exchange: stex, name: '', curPrice: 0, change: 0, changeRate: 0, volume: 0, error: e.message });
+    }
+    await new Promise((r) => setTimeout(r, 220));
+  }
+  return groups.map((x) => ({ id: x.id, name: x.name, items: x.items.map((i) => quotes.get(i.code)) }));
+}
+
+// 자동 갱신이 잦아도 호출 제한에 걸리지 않도록 20초 캐시
+let watchCache = { at: 0, data: null };
+async function getWatchlist() {
+  if (watchCache.data && Date.now() - watchCache.at < 20_000) return watchCache.data;
+  const [dom, us] = await Promise.allSettled([getDomesticWatch(), getUsWatch()]);
+  const data = {
+    dom: dom.status === 'fulfilled' ? { groups: dom.value } : { error: dom.reason.message, groups: [] },
+    us: us.status === 'fulfilled' ? { groups: us.value } : { error: us.reason.message, groups: [] },
+  };
+  if (dom.status === 'fulfilled' || us.status === 'fulfilled') watchCache = { at: Date.now(), data };
+  return data;
+}
+
+// ---------- 종목 순위 (페이지 방식) ----------
+// tab: kospi | kosdaq | us(미국 주식) | usetf(미국 ETF)
+// by : vol(거래량) | amt(거래대금) | up(상승률) | down(하락률)
+const RANK_TABS = ['kospi', 'kosdaq', 'us', 'usetf'];
+const RANK_BY = ['vol', 'amt', 'up', 'down'];
+const RANK_MAX_ROWS = 3000; // 안전장치: 한 순위표에서 이어 받을 최대 행 수
+
+const cleanDomCode = (c) => String(c || '').replace(/^A/, '').replace(/_.*$/, '');
+const rememberUsExchange = (x) => { if (['ND', 'NY', 'NA'].includes(x.stex_tp)) usExchangeCache.set(String(x.stk_cd).trim(), x.stex_tp); };
+
+// 탭 + 기준 → 어떤 TR 을 어떤 조건으로 부를지
+function rankSpec(tab, by) {
+  const dom = tab === 'kospi' || tab === 'kosdaq';
+  const etf = tab === 'usetf';
+  if (dom) {
+    const mrkt_tp = tab === 'kospi' ? '001' : '101';
+    if (by === 'up' || by === 'down') {
+      // ka10027: 전일대비등락률상위 (한 번에 200건)
+      return {
+        ep: '/api/dostk/rkinfo', id: 'ka10027', listKey: 'pred_pre_flu_rt_upper',
+        body: { mrkt_tp, sort_tp: by === 'up' ? '1' : '3', trde_qty_cnd: '0000', stk_cnd: '0', crd_cnd: '0', updown_incls: '1', pric_cnd: '0', trde_prica_cnd: '0', stex_tp: '1' },
+        map: (x) => ({ code: cleanDomCode(x.stk_cd), name: (x.stk_nm || '').trim(), curPrice: Math.abs(num(x.cur_prc)), change: num(x.pred_pre), changeRate: num(x.flu_rt), volume: num(x.now_trde_qty), amount: null, volRatio: null }),
+      };
+    }
+    // ka10030: 당일거래량상위 (한 번에 100건)
+    return {
+      ep: '/api/dostk/rkinfo', id: 'ka10030', listKey: 'tdy_trde_qty_upper',
+      body: { mrkt_tp, sort_tp: by === 'amt' ? '3' : '1', mang_stk_incls: '0', crd_tp: '0', trde_qty_tp: '0', pric_tp: '0', trde_prica_tp: '0', mrkt_open_tp: '0', stex_tp: '1' },
+      map: (x) => ({ code: cleanDomCode(x.stk_cd), name: (x.stk_nm || '').trim(), curPrice: Math.abs(num(x.cur_prc)), change: num(x.pred_pre), changeRate: num(x.flu_rt), volume: num(x.trde_qty), amount: num(x.trde_amt) * 1_000_000, volRatio: null }),
+    };
+  }
+  const base = { stex_tp: '0', trde_qty_tp: '0', stk_cnd: '0', pric_cnd: '0', trde_prica_cnd: '0' };
+  const kind = etf ? { etf_cat1: '', etf_cat2: '' } : { inds_cd: '000', stk_tp: '1' };
+  const usCommon = (x) => ({ code: String(x.stk_cd || '').trim(), name: (x.stk_nm || '').trim(), exchange: x.stex_tp, curPrice: Math.abs(num(x.cur_prc)), change: num(x.pred_pre), changeRate: num(x.flu_rt) });
+  if (by === 'up' || by === 'down') {
+    // usa20910(주식) / usa20911(ETF): 전일대비 등락률상위 (한 번에 25건)
+    return {
+      ep: '/api/us/rkinfo', id: etf ? 'usa20911' : 'usa20910', listKey: 'result_list',
+      body: { ...base, ...kind, ...(etf ? {} : { inds_cls_tp: '0' }), sort_tp: by === 'up' ? '1' : '4' },
+      map: (x) => { rememberUsExchange(x); return { ...usCommon(x), volume: num(x.trde_qty), amount: null, volRatio: null }; },
+    };
+  }
+  if (by === 'amt') {
+    // usa20540(주식) / usa20541(ETF): 당일 거래대금 상위
+    // (usa20530 의 qry_tp=1 은 실제로 무시되고 거래량 순으로 와서 전용 TR 사용 — 실계좌 확인)
+    return {
+      ep: '/api/us/rkinfo', id: etf ? 'usa20541' : 'usa20540', listKey: 'result_list',
+      body: { ...base, ...kind },
+      map: (x) => {
+        rememberUsExchange(x);
+        const vol = num(x.acc_trde_qty), prev = num(x.pred_trde_qty);
+        return { ...usCommon(x), volume: vol, amount: num(x.trde_prica) * 1000, volRatio: prev ? (vol / prev - 1) * 100 : null };
+      },
+    };
+  }
+  // usa20530(주식) / usa20531(ETF): 당일 거래량 상위 (한 번에 20건)
+  return {
+    ep: '/api/us/rkinfo', id: etf ? 'usa20531' : 'usa20530', listKey: 'result_list',
+    body: { ...base, ...kind, qry_tp: '0' },
+    map: (x) => { rememberUsExchange(x); return { ...usCommon(x), volume: num(x.acc_trde_qty), amount: num(x.trde_prica) * 1000, volRatio: num(x.pred_rt) }; },
+  };
+}
+
+// 순위표별로 지금까지 받은 행 + 다음 페이지 키를 보관하고, 요청한 페이지까지만 이어서 받음
+const rankSessions = new Map(); // key → { rows, contYn, nextKey, done, at, busy }
+const RANK_TTL = 60_000;
+
+async function getRankingPage(tab, by, page, size) {
+  const key = `${tab}:${by}`;
+  let s = rankSessions.get(key);
+  if (!s || Date.now() - s.at > RANK_TTL) {
+    s = { rows: [], contYn: 'N', nextKey: '', done: false, at: Date.now(), busy: null };
+    rankSessions.set(key, s);
+  }
+  const need = Math.min(page * size, RANK_MAX_ROWS);
+  const spec = rankSpec(tab, by);
+
+  // 같은 순위표를 동시에 요청해도 한 번만 이어 받도록 직렬화
+  while (s.busy) await s.busy;
+  if (s.rows.length < need && !s.done) {
+    s.busy = (async () => {
+      while (s.rows.length < need && !s.done) {
+        const r = await callTrPage(spec.ep, spec.id, spec.body, s.rows.length ? s.contYn : 'N', s.rows.length ? s.nextKey : '');
+        const list = r.data[spec.listKey] || [];
+        s.rows.push(...list.map(spec.map));
+        s.contYn = r.contYn; s.nextKey = r.nextKey;
+        if (r.contYn !== 'Y' || !list.length || s.rows.length >= RANK_MAX_ROWS) s.done = true;
+      }
+    })();
+    try { await s.busy; } finally { s.busy = null; }
+  }
+
+  const start = (page - 1) * size;
+  const items = s.rows.slice(start, start + size).map((x, i) => ({ ...x, rank: start + i + 1 }));
+  return {
+    tab, by, page, size, items,
+    hasMore: s.rows.length > start + size || !s.done,
+    loaded: s.rows.length,
+    done: s.done,
+    fetchedAt: new Date(s.at).toISOString(),
+  };
+}
+
+// ---------- 종목 검색 ----------
+// 키움에는 이름 검색 API 가 없어서 전체 종목 목록(국내 ka10099, 미국 usa10099)을 받아 서버에서 검색
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const toChosung = (s) => [...s].map((ch) => {
+  const c = ch.charCodeAt(0) - 0xac00;
+  return c >= 0 && c < 11172 ? CHO[Math.floor(c / 588)] : ch;
+}).join('');
+const normalize = (s) => String(s || '').toLowerCase().replace(/\s+/g, '');
+const isAllJamo = (s) => /^[ㄱ-ㅎ]+$/.test(s);
+
+let master = { at: 0, items: null, loading: null };
+const MASTER_TTL = 24 * 3600_000;
+
+async function loadMaster() {
+  const [kospi, kosdaq, us] = await Promise.all([
+    callTr('/api/dostk/stkinfo', 'ka10099', { mrkt_tp: '0' }, { listKey: 'list' }),
+    callTr('/api/dostk/stkinfo', 'ka10099', { mrkt_tp: '10' }, { listKey: 'list' }),
+    callTr('/api/us/stkinfo', 'usa10099', { stex_tp: '%' }, { listKey: 'list' }),
+  ]);
+  const dom = (list, marketName) => (list || []).map((x) => {
+    const name = (x.name || '').trim();
+    return { market: 'dom', code: String(x.code || '').trim(), name, marketName, sector: (x.upName || '').trim(),
+      _n: normalize(name), _c: toChosung(normalize(name)) };
+  });
+  const usItems = (us.list || []).map((x) => {
+    const name = (x.stk_nm || '').trim(), ename = (x.stk_enm || '').trim();
+    if (['ND', 'NY', 'NA'].includes(x.stex_tp)) usExchangeCache.set(String(x.stk_cd).trim(), x.stex_tp);
+    return { market: 'us', code: String(x.stk_cd || '').trim(), name, ename, exchange: x.stex_tp, marketName: (x.mkgb || '').trim(),
+      sector: (x.upgb || '').trim(), isEtf: x.isEtf === 'Y', _n: normalize(name), _e: normalize(ename), _c: toChosung(normalize(name)) };
+  });
+  // usa10099 응답에 같은 종목이 중복으로 오는 경우가 있어 시장+코드로 중복 제거
+  const seen = new Set();
+  return [...dom(kospi.list, '코스피'), ...dom(kosdaq.list, '코스닥'), ...usItems].filter((x) => {
+    const k = `${x.market}:${x.code}`;
+    if (!x.code || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+async function getMaster() {
+  if (master.items && Date.now() - master.at < MASTER_TTL) return master.items;
+  if (!master.loading) {
+    master.loading = loadMaster()
+      .then((items) => { master = { at: Date.now(), items, loading: null }; return items; })
+      .catch((e) => { master.loading = null; throw e; });
+  }
+  return master.loading;
+}
+
+function scoreItem(it, q, jamo) {
+  const code = it.code.toLowerCase();
+  if (code === q) return 1000;
+  if (it._n === q) return 950;
+  let s = 0;
+  if (code.startsWith(q)) s = Math.max(s, 700);
+  if (it._n.startsWith(q)) s = Math.max(s, 650);
+  if (it._e && it._e.startsWith(q)) s = Math.max(s, 600);
+  if (jamo && it._c.startsWith(q)) s = Math.max(s, 620);
+  if (!s) {
+    if (it._n.includes(q)) s = 400;
+    else if (it._e && it._e.includes(q)) s = 350;
+    else if (jamo && it._c.includes(q)) s = 330;
+    else if (q.length >= 2 && code.includes(q)) s = 300;
+  }
+  return s;
+}
+
+async function searchStocks(query, limit = 30) {
+  const q = normalize(query);
+  if (!q) return [];
+  const items = await getMaster();
+  const jamo = isAllJamo(q);
+  const scored = [];
+  for (const it of items) {
+    const s = scoreItem(it, q, jamo);
+    if (s) scored.push([s - Math.min(it.name.length, 40) * 0.5, it]); // 같은 점수면 짧은 이름 우선
+  }
+  scored.sort((a, b) => b[0] - a[0]);
+  return scored.slice(0, limit).map(([, it]) => {
+    const { _n, _e, _c, ...rest } = it;
+    return rest;
+  });
+}
+
+// 종목 하나의 현재가
+async function getQuote(market, code) {
+  if (market === 'us') {
+    const stex = usExchangeCache.get(code) || await findUsExchange(code) || 'ND';
+    const r = await callTr('/api/us/mrkcond', 'usa20100', { stex_tp: stex, stk_cd: code });
+    return {
+      market, code, exchange: stex, name: (r.stk_nm || '').trim(), ename: (r.stk_enm || '').trim(),
+      curPrice: Math.abs(num(r.cur_prc)), change: num(r.pred_pre), changeRate: num(r.flu_rt), volume: num(r.acc_trde_qty),
+      open: Math.abs(num(r.open_pric)), high: Math.abs(num(r.high_pric)), low: Math.abs(num(r.low_pric)),
+      high52: Math.abs(num(r['52wk_hgst_pric'])), low52: Math.abs(num(r['52wk_lwst_pric'])), marketCap: num(r.mac) * 1000, // 천USD → USD
+    };
+  }
+  const r = await callTr('/api/dostk/stkinfo', 'ka10095', { stk_cd: code });
+  const x = (r.atn_stk_infr || [])[0];
+  if (!x) throw new Error('시세를 찾을 수 없습니다.');
+  return {
+    market, code, name: (x.stk_nm || '').trim(),
+    curPrice: Math.abs(num(x.cur_prc)), change: num(x.pred_pre), changeRate: num(x.flu_rt), volume: num(x.trde_qty),
+    open: Math.abs(num(x.open_pric)), high: Math.abs(num(x.high_pric)), low: Math.abs(num(x.low_pric)),
+    marketCap: num(x.mac) * 100_000_000, // 억원 → 원
+  };
+}
+
+// ---------- HTTP 서버 ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+
+  if (url.pathname === '/api/portfolio') {
+    try {
+      const data = await getAll();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(data));
+    } catch (e) {
+      console.error('[오류]', e.message);
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: e.message }));
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/watchlist') {
+    try {
+      const data = await getWatchlist();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(data));
+    } catch (e) {
+      console.error('[오류] 관심종목:', e.message);
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: e.message }));
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/search' || url.pathname === '/api/quote') {
+    const send = (status, obj) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(obj));
+    };
+    try {
+      if (url.pathname === '/api/search') {
+        const q = (url.searchParams.get('q') || '').slice(0, 40);
+        return send(200, { q, items: await searchStocks(q) });
+      }
+      const market = url.searchParams.get('market') === 'us' ? 'us' : 'dom';
+      const code = (url.searchParams.get('code') || '').trim().toUpperCase();
+      if (!/^[A-Z0-9._]{1,12}$/.test(code)) return send(400, { error: '잘못된 요청입니다.' });
+      return send(200, await getQuote(market, code));
+    } catch (e) {
+      console.error('[오류] 검색/시세:', e.message);
+      return send(502, { error: e.message });
+    }
+  }
+
+  if (url.pathname === '/api/ranking') {
+    const tab = url.searchParams.get('tab') || 'kospi';
+    const by = url.searchParams.get('by') || 'vol';
+    const page = Math.max(1, parseInt(url.searchParams.get('page'), 10) || 1);
+    const size = Math.min(100, Math.max(5, parseInt(url.searchParams.get('size'), 10) || 20));
+    const send = (status, obj) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(obj));
+    };
+    if (!RANK_TABS.includes(tab) || !RANK_BY.includes(by)) return send(400, { error: '잘못된 요청입니다.' });
+    try {
+      send(200, await getRankingPage(tab, by, page, size));
+    } catch (e) {
+      console.error('[오류] 순위:', e.message);
+      send(502, { error: e.message });
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/chart') {
+    const market = url.searchParams.get('market') === 'us' ? 'us' : 'dom';
+    const code = (url.searchParams.get('code') || '').trim().toUpperCase();
+    const period = url.searchParams.get('period') || 'D';
+    const json = (status, obj) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(obj));
+    };
+    if (!/^[A-Z0-9._]{1,12}$/.test(code) || !CHART_LOOKBACK_DAYS[period]) return json(400, { error: '잘못된 요청입니다.' });
+    try {
+      json(200, await getChart(market, code, period));
+    } catch (e) {
+      console.error('[오류] 차트:', e.message);
+      json(502, { error: e.message });
+    }
+    return;
+  }
+
+  const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
+  const file = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!file.startsWith(PUBLIC_DIR)) { res.writeHead(403); return res.end(); }
+  fs.readFile(file, (err, buf) => {
+    if (err) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.end(buf);
+  });
+});
+
+// 로컬에서만 접근 가능하도록 127.0.0.1 바인딩
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`키움 포트폴리오 대시보드: http://localhost:${PORT}  (${MODE === 'mock' ? '모의투자' : '실전투자'})`);
+  // 첫 검색이 느리지 않도록 종목 목록을 미리 받아 둠
+  getMaster().then((items) => console.log(`종목 목록 ${items.length.toLocaleString()}개 준비됨`))
+    .catch((e) => console.warn('[경고] 종목 목록 미리 받기 실패 (검색 시 다시 시도):', e.message));
+});
