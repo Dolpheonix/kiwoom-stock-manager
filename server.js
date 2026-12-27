@@ -2,6 +2,7 @@
 // APP KEY / SECRET 은 서버에만 두고 브라우저로 노출하지 않습니다.
 
 const http = require('http');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -22,10 +23,25 @@ const APP_KEY = process.env.KIWOOM_APP_KEY;
 const SECRET_KEY = process.env.KIWOOM_SECRET_KEY;
 const MODE = (process.env.KIWOOM_MODE || 'real').toLowerCase();
 const PORT = Number(process.env.PORT) || 3000;
+// 서버에 올릴 때: HOST 는 기본 127.0.0.1 (Caddy 같은 리버스 프록시 뒤에 둠)
+const HOST = process.env.HOST || '127.0.0.1';
+const DASH_USER = process.env.DASHBOARD_USER || 'admin';
+const DASH_PASSWORD = process.env.DASHBOARD_PASSWORD || '';
+const TRUST_PROXY = process.env.TRUST_PROXY === '1'; // 프록시가 넘겨주는 X-Forwarded-For 로 접속 IP 판단
+const IS_LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
 const BASE_URL = MODE === 'mock' ? 'https://mockapi.kiwoom.com' : 'https://api.kiwoom.com';
 
 if (!APP_KEY || !SECRET_KEY) {
   console.error('[오류] .env 파일에 KIWOOM_APP_KEY / KIWOOM_SECRET_KEY 를 설정하세요. (.env.example 참고)');
+  process.exit(1);
+}
+// 계좌 정보가 그대로 보이는 화면이라, 외부에서 접근 가능한 주소로 열 때는 비밀번호를 반드시 요구한다
+if (!IS_LOOPBACK && !DASH_PASSWORD) {
+  console.error(`[오류] HOST=${HOST} 로 외부에 열려면 .env 에 DASHBOARD_PASSWORD 를 설정하세요.`);
+  process.exit(1);
+}
+if (DASH_PASSWORD && DASH_PASSWORD.length < 12) {
+  console.error('[오류] DASHBOARD_PASSWORD 는 12자 이상으로 정하세요.');
   process.exit(1);
 }
 
@@ -643,7 +659,54 @@ async function getQuote(market, code) {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
+// ---------- 접속 비밀번호 (HTTP Basic 인증) ----------
+// DASHBOARD_PASSWORD 가 있으면 모든 요청에 아이디/비밀번호를 요구한다. 반드시 HTTPS(Caddy) 뒤에서 쓸 것.
+const sha = (v) => crypto.createHash('sha256').update(String(v)).digest();
+const USER_HASH = sha(DASH_USER), PASS_HASH = sha(DASH_PASSWORD);
+const failures = new Map(); // ip -> { count, first, blockedUntil }
+const FAIL_LIMIT = 10, FAIL_WINDOW = 10 * 60_000, BLOCK_MS = 15 * 60_000;
+
+function clientIp(req) {
+  if (TRUST_PROXY) {
+    const xf = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (xf.length) return xf[xf.length - 1]; // 우리 프록시가 마지막에 덧붙인 값
+  }
+  return req.socket.remoteAddress || '';
+}
+
+function checkAuth(req, res) {
+  if (!DASH_PASSWORD) return true;
+  const ip = clientIp(req);
+  const now = Date.now();
+  const f = failures.get(ip);
+  if (f?.blockedUntil > now) {
+    res.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': String(Math.ceil((f.blockedUntil - now) / 1000)) });
+    res.end('로그인 실패가 많아 잠시 차단되었습니다. 나중에 다시 시도하세요.');
+    return false;
+  }
+  const m = /^Basic (.+)$/i.exec(req.headers.authorization || '');
+  if (m) {
+    const dec = Buffer.from(m[1], 'base64').toString('utf8');
+    const i = dec.indexOf(':');
+    const okUser = crypto.timingSafeEqual(sha(dec.slice(0, i)), USER_HASH);
+    const okPass = crypto.timingSafeEqual(sha(dec.slice(i + 1)), PASS_HASH);
+    if (i >= 0 && okUser && okPass) { failures.delete(ip); return true; }
+    const cur = f && now - f.first < FAIL_WINDOW ? f : { count: 0, first: now };
+    cur.count++;
+    if (cur.count >= FAIL_LIMIT) { cur.blockedUntil = now + BLOCK_MS; console.warn(`[경고] 로그인 ${cur.count}회 실패로 ${ip} 15분 차단`); }
+    failures.set(ip, cur);
+  }
+  res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="stock-manager", charset="UTF-8"', 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('로그인이 필요합니다.');
+  return false;
+}
+setInterval(() => { const now = Date.now(); for (const [k, v] of failures) if (now - v.first > FAIL_WINDOW && !(v.blockedUntil > now)) failures.delete(k); }, 60_000).unref();
+
 const server = http.createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  if (!checkAuth(req, res)) return;
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (url.pathname === '/api/portfolio') {
@@ -739,9 +802,9 @@ const server = http.createServer(async (req, res) => {
   });
 });
 
-// 로컬에서만 접근 가능하도록 127.0.0.1 바인딩
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`키움 포트폴리오 대시보드: http://localhost:${PORT}  (${MODE === 'mock' ? '모의투자' : '실전투자'})`);
+// 기본은 127.0.0.1 바인딩 (이 PC 또는 같은 서버의 리버스 프록시만 접근)
+server.listen(PORT, HOST, () => {
+  console.log(`키움 포트폴리오 대시보드: http://${IS_LOOPBACK ? 'localhost' : HOST}:${PORT}  (${MODE === 'mock' ? '모의투자' : '실전투자'})${DASH_PASSWORD ? ' · 비밀번호 사용' : ''}`);
   // 첫 검색이 느리지 않도록 종목 목록을 미리 받아 둠
   getMaster().then((items) => console.log(`종목 목록 ${items.length.toLocaleString()}개 준비됨`))
     .catch((e) => console.warn('[경고] 종목 목록 미리 받기 실패 (검색 시 다시 시도):', e.message));
