@@ -1,0 +1,155 @@
+// 서버 통합 테스트: 실제 server.js 를 띄우고 HTTP 로 확인한다.
+// 키움 API 는 test/helpers/fake-kiwoom.js 가 가짜로 대신하므로 실제 계좌·주문·토큰에 영향이 없다.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const T = require('../totp');
+
+const ROOT = path.join(__dirname, '..');
+const OTP = T.generateSecret();
+const PIN = '246810';
+const AUTH = { Authorization: 'Basic ' + Buffer.from('admin:test-password-1234').toString('base64') };
+
+// 서버 하나 띄우기. 개발 PC 의 .env 가 섞이지 않도록 관련 값을 모두 명시한다
+async function startServer(extraEnv = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'server-test-'));
+  const port = 40000 + Math.floor(Math.random() * 10000);
+  const log = path.join(dir, 'kiwoom.jsonl');
+  const env = {
+    ...process.env,
+    PORT: String(port), HOST: '127.0.0.1', TRUST_PROXY: '',
+    KIWOOM_APP_KEY: 'test-app-key', KIWOOM_SECRET_KEY: 'test-secret', KIWOOM_MODE: 'real',
+    DASHBOARD_USER: 'admin', DASHBOARD_PASSWORD: 'test-password-1234',
+    ORDER_ENABLED: '1', ORDER_OTP_SECRET: OTP, ORDER_PIN: PIN, ORDER_MAX_KRW: '1000000', ORDER_DAILY_MAX_KRW: '3000000',
+    DATA_DIR: dir, FAKE_KIWOOM_LOG: log,
+    CHAT_PROVIDER: '', DEEPSEEK_API_KEY: '', OPENAI_API_KEY: '', CHAT_BASE_URL: '', CHAT_MODEL: '', TAVILY_API_KEY: '', BRAVE_API_KEY: '',
+    ...extraEnv,
+  };
+  const child = spawn(process.execPath, ['-r', path.join(__dirname, 'helpers', 'fake-kiwoom.js'), 'server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { out += d; });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('서버 시작 시간 초과\n' + out)), 10_000);
+    child.stdout.on('data', () => { if (out.includes('대시보드')) { clearTimeout(timer); resolve(); } });
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`서버 종료 (${code})\n${out}`)); });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  return {
+    child, dir, base,
+    output: () => out,
+    kiwoomCalls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []),
+    get: (p, headers = AUTH) => fetch(base + p, { headers }),
+    post: (p, body, headers = {}) => fetch(base + p, { method: 'POST', headers: { ...AUTH, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }),
+    stop: () => { child.removeAllListeners('exit'); child.kill(); },
+  };
+}
+
+test('서버 통합', async (t) => {
+  const s = await startServer();
+  t.after(() => s.stop());
+
+  await t.test('로그인: 비밀번호 없으면 401, 틀리면 401, 맞으면 200', async () => {
+    assert.equal((await s.get('/', {})).status, 401);
+    assert.equal((await s.get('/', { Authorization: 'Basic ' + Buffer.from('admin:wrong').toString('base64') })).status, 401);
+    const r = await s.get('/');
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('x-frame-options'), 'DENY');
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+  });
+
+  await t.test('정적 파일: 경로 조작 차단', async () => {
+    const r = await s.get('/..%2f..%2fserver.js');
+    assert.notEqual(r.status, 200);
+  });
+
+  await t.test('계좌 조회: 가짜 키움 응답을 해석', async () => {
+    const p = await (await s.get('/api/portfolio')).json();
+    assert.equal(p.domestic.holdings[0].code, '005930');
+    assert.equal(p.domestic.holdings[0].curPrice, 100000);
+    assert.equal(p.domestic.deposit.orderable, 500000);
+    assert.equal(p.us.settlement.sellFxRate, 1400);
+  });
+
+  await t.test('장 상태 API', async () => {
+    const m = await (await s.get('/api/market')).json();
+    assert.ok(m.krx.label && m.us.label);
+  });
+
+  await t.test('주문: 요청 검증 (다른 출처 403, JSON 아님 415)', async () => {
+    assert.equal((await s.post('/api/order/preview', {}, { Origin: 'https://evil.example' })).status, 403);
+    const r = await fetch(s.base + '/api/order/preview', { method: 'POST', headers: { ...AUTH, 'Content-Type': 'text/plain' }, body: '{}' });
+    assert.equal(r.status, 415);
+  });
+
+  await t.test('주문: preview → OTP 로 place → 취소', async () => {
+    const st = await (await s.get('/api/order/status')).json();
+    assert.equal(st.enabled, true);
+    assert.equal(st.auth, 'otp');
+
+    const p = await s.post('/api/order/preview', { market: 'dom', side: 'buy', priceType: 'limit', code: '005930', qty: 2, price: 99000 });
+    assert.equal(p.status, 200);
+    const pv = await p.json();
+    assert.equal(pv.order.amountKrw, 198000);
+
+    assert.equal((await s.post('/api/order/place', { token: pv.token, code: PIN })).status, 401); // OTP 모드에서 PIN 거부
+    const placed = await (await s.post('/api/order/place', { token: pv.token, code: T.totp(OTP) })).json();
+    assert.equal(placed.ok, true);
+
+    const today = await (await s.get('/api/order/today')).json();
+    assert.equal(today.items[0].ordNo, placed.ordNo);
+    const c = await s.post('/api/order/cancel', { ordNo: placed.ordNo, code: PIN });
+    assert.equal(c.status, 200);
+
+    const sent = s.kiwoomCalls().filter((x) => /ordr/.test(x.path));
+    assert.deepEqual(sent.map((x) => [x.apiId, x.body]), [
+      ['kt10000', { dmst_stex_tp: 'KRX', stk_cd: '005930', ord_qty: '2', ord_uv: '99000', trde_tp: '0', cond_uv: '' }],
+      ['kt10003', { dmst_stex_tp: 'KRX', orig_ord_no: placed.ordNo, stk_cd: '005930', cncl_qty: '0' }],
+    ]);
+    assert.ok(fs.readFileSync(path.join(s.dir, 'orders.jsonl'), 'utf8').includes('"ip":"127.0.0.1"'));
+  });
+
+  await t.test('챗봇: 키가 없으면 꺼짐 안내(503)', async () => {
+    const st = await (await s.get('/api/chat')).json();
+    assert.equal(st.enabled, false);
+    assert.equal((await s.post('/api/chat', { messages: [{ role: 'user', content: 'hi' }] })).status, 503);
+  });
+
+  // 마지막: 차단하면 이후 키움 조회가 막힘
+  await t.test('긴급 차단: 인증 → 토큰 폐기 → 이후 키움 API 423', async () => {
+    assert.equal((await s.post('/api/lockdown', { code: '000000' })).status, 401);
+    const r = await (await s.post('/api/lockdown', { code: PIN })).json();
+    assert.equal(r.locked, true);
+    assert.equal(r.revoked, true);
+    const revoke = s.kiwoomCalls().find((x) => x.path === '/oauth2/revoke');
+    assert.equal(revoke.apiId, 'au10002');
+    assert.equal(revoke.body.token, 'fake-token-1234');
+    assert.deepEqual(Object.keys(revoke.body).sort(), ['appkey', 'secretkey', 'token']);
+
+    assert.equal((await s.get('/api/portfolio')).status, 423);
+    assert.equal((await s.post('/api/chat', { messages: [{ role: 'user', content: 'hi' }] })).status, 423);
+    assert.equal((await s.get('/api/order/status')).status, 200);
+    assert.equal((await s.get('/')).status, 200);
+    assert.ok(fs.readFileSync(path.join(s.dir, 'security.jsonl'), 'utf8').includes('"type":"lockdown"'));
+  });
+});
+
+test('비밀번호 없이 외부 주소로는 시작하지 않음', async () => {
+  await assert.rejects(startServer({ HOST: '0.0.0.0', DASHBOARD_PASSWORD: '' }), /DASHBOARD_PASSWORD/);
+  await assert.rejects(startServer({ DASHBOARD_PASSWORD: 'short' }), /12자 이상/);
+});
+
+// Windows 는 SIGTERM 을 프로세스에 전달하지 못하고 바로 종료시키므로 Linux/macOS(CI)에서만 확인
+test('종료(SIGTERM) 시 접근 토큰 폐기', { skip: process.platform === 'win32' && 'Windows 는 신호 전달 불가' }, async () => {
+  const s = await startServer();
+  assert.equal((await s.get('/api/portfolio')).status, 200); // 토큰 발급
+  s.child.removeAllListeners('exit'); // 시작 대기용 리스너 제거
+  const exited = new Promise((r) => s.child.once('exit', r));
+  s.child.kill('SIGTERM');
+  await exited;
+  assert.ok(s.kiwoomCalls().some((x) => x.path === '/oauth2/revoke' && x.body.token === 'fake-token-1234'), s.output());
+  assert.match(s.output(), /접근 토큰을 폐기했습니다/);
+});

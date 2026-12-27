@@ -1,0 +1,230 @@
+// OrderService 단위 테스트. 키움 호출은 모두 가짜(fake callTr)라 실제 주문은 나가지 않는다.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { OrderService } = require('../order');
+const T = require('../totp');
+
+const OTP = T.generateSecret();
+const PIN = '246810';
+
+const portfolio = () => ({
+  domestic: { holdings: [{ code: '005930', qty: 5, sellableQty: 3 }], deposit: { orderable: 500_000 } },
+  us: { summary: { fxRate: 1400 }, holdings: [{ code: 'SPCX', qty: 9, sellableQty: 9 }], deposit: { usdOrderable: 100 } },
+});
+
+// opts.env 로 설정을 덮어쓰고, opts.fail(apiId, body) 가 문자열을 돌려주면 그 메시지로 키움 거절을 흉내 냄
+function makeService(opts = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'order-test-'));
+  const calls = [];
+  let n = 0;
+  const svc = new OrderService({
+    mode: 'real',
+    env: { DATA_DIR: dataDir, ORDER_ENABLED: '1', ORDER_MAX_KRW: '1000000', ORDER_DAILY_MAX_KRW: '3000000', ORDER_OTP_SECRET: OTP, ORDER_PIN: PIN, ...opts.env },
+    callTr: async (endpoint, apiId, body) => {
+      calls.push({ endpoint, apiId, body });
+      const msg = opts.fail?.(apiId, body);
+      if (msg) { const e = new Error(`${apiId} 조회 실패 (HTTP 200): ${msg}`); e.returnCode = 20; e.returnMsg = msg; throw e; }
+      n++;
+      return { ord_no: String(n).padStart(7, '0'), return_msg: '정상적으로 처리되었습니다' };
+    },
+    getQuote: async (market) => (market === 'us' ? { name: '스페이스X', curPrice: 150, exchange: 'NY' } : { name: '삼성전자', curPrice: 100_000 }),
+    getPortfolio: async () => portfolio(),
+    findUsExchange: async () => 'ND',
+    getMarketStatus: opts.marketStatus,
+  });
+  return { svc, calls, dataDir };
+}
+
+const domBuy = (over = {}) => ({ market: 'dom', side: 'buy', priceType: 'limit', code: '005930', qty: 1, price: 100_000, ...over });
+const otp = () => T.totp(OTP);
+async function rejects(promise, status, re) {
+  await assert.rejects(promise, (e) => { assert.equal(e.status, status, e.message); if (re) assert.match(e.message, re); return true; });
+}
+
+// ---------- 설정 ----------
+test('설정: 기본 꺼짐, 인증 수단이 없거나 잘못되면 켜지지 않음', () => {
+  assert.equal(makeService({ env: { ORDER_ENABLED: '' } }).svc.enabled, false);
+  assert.match(makeService({ env: { ORDER_OTP_SECRET: '', ORDER_PIN: '' } }).svc.reason, /ORDER_OTP_SECRET 또는 ORDER_PIN/);
+  assert.match(makeService({ env: { ORDER_OTP_SECRET: '!!!' } }).svc.reason, /형식이 올바르지 않습니다/);
+  assert.match(makeService({ env: { ORDER_OTP_SECRET: '', ORDER_PIN: '12' } }).svc.reason, /6자리 이상/);
+  assert.match(makeService({ env: { ORDER_MAX_KRW: '5000000' } }).svc.reason, /ORDER_MAX_KRW/);
+  const { svc } = makeService();
+  assert.equal(svc.enabled, true);
+  assert.deepEqual([svc.status().auth, svc.status().cancelAuth], ['otp', ['otp', 'pin']]);
+  const pinOnly = makeService({ env: { ORDER_OTP_SECRET: '' } }).svc;
+  assert.deepEqual([pinOnly.status().auth, pinOnly.status().cancelAuth], ['pin', ['pin']]);
+});
+
+test('꺼져 있으면 모든 주문 API 가 403', async () => {
+  const { svc } = makeService({ env: { ORDER_ENABLED: '' } });
+  await rejects(svc.preview(domBuy()), 403);
+  await rejects(svc.place({ token: 'x', code: otp() }), 403);
+  await rejects(svc.cancel({ ordNo: '1', code: PIN }), 403);
+});
+
+// ---------- 입력 검증 ----------
+test('입력 검증', async () => {
+  const { svc } = makeService();
+  await rejects(svc.preview(domBuy({ qty: 1.5 })), 400, /정수/);
+  await rejects(svc.preview(domBuy({ qty: 0 })), 400, /정수/);
+  await rejects(svc.preview(domBuy({ price: 100_000.5 })), 400, /원 단위/);
+  await rejects(svc.preview(domBuy({ price: 0 })), 400, /가격/);
+  await rejects(svc.preview(domBuy({ code: '5930' })), 400, /종목코드/);
+  await rejects(svc.preview(domBuy({ side: 'short' })), 400, /주문 정보/);
+  await rejects(svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 1, price: 1.23456 }), 400, /넷째 자리/);
+  await svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 1, price: 1.2345 }); // 넷째 자리까지는 허용
+});
+
+// ---------- 한도와 보유 수량 ----------
+test('1회 한도와 미국 주문의 환율 환산', async () => {
+  const { svc } = makeService();
+  await rejects(svc.preview(domBuy({ qty: 11 })), 400, /1회 주문 한도/); // 110만 원
+  const p = await svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 2, price: 150 });
+  assert.equal(p.order.amount, 300);
+  assert.equal(p.order.amountKrw, 420_000); // 300 * 1400
+  await rejects(svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 5, price: 150 }), 400, /1회 주문 한도/); // 105만 원
+});
+
+test('하루 누적 한도: 접수된 주문 금액이 쌓이고 취소해도 되돌리지 않음', async () => {
+  const { svc } = makeService();
+  for (let i = 0; i < 3; i++) {
+    const p = await svc.preview(domBuy({ qty: 9 })); // 90만 원
+    svc.lastOtpCounter = 0; // 같은 30초 안에 여러 번 주문하는 테스트라 재사용 방지를 초기화
+    await svc.place({ token: p.token, code: otp() });
+  }
+  assert.equal(svc.usedTodayKrw(), 2_700_000);
+  await rejects(svc.preview(domBuy({ qty: 4 })), 400, /오늘 주문 한도/); // +40만 원 → 310만 원
+  svc.lastOtpCounter = 0;
+  await svc.cancel({ ordNo: svc.todayOrders()[0].ordNo, code: PIN });
+  assert.equal(svc.usedTodayKrw(), 2_700_000);
+});
+
+test('매도: 미보유·매도가능 수량 초과는 거부', async () => {
+  const { svc } = makeService();
+  await rejects(svc.preview({ market: 'us', side: 'sell', priceType: 'market', code: 'NVDA', qty: 1 }), 400, /보유하지 않은/);
+  await rejects(svc.preview({ market: 'dom', side: 'sell', priceType: 'market', code: '005930', qty: 4 }), 400, /매도 가능 수량\(3주\)/);
+  await svc.preview({ market: 'dom', side: 'sell', priceType: 'market', code: '005930', qty: 3 });
+});
+
+test('경고: 주문가능금액 초과, 시장가, 현재가와 10% 이상 차이', async () => {
+  const { svc } = makeService();
+  const a = await svc.preview(domBuy({ qty: 6 })); // 60만 원 > 주문가능 50만 원
+  assert.ok(a.warnings.some((w) => /주문가능금액/.test(w)));
+  const b = await svc.preview(domBuy({ priceType: 'market', price: undefined }));
+  assert.ok(b.warnings.some((w) => /시장가/.test(w)));
+  const c = await svc.preview(domBuy({ price: 89_000 }));
+  assert.ok(c.warnings.some((w) => /-11\.0%/.test(w)));
+});
+
+// ---------- 확인 토큰과 인증 ----------
+test('확인 토큰: 1회용이고 60초 뒤 만료', async () => {
+  const { svc, calls } = makeService();
+  const p = await svc.preview(domBuy());
+  await svc.place({ token: p.token, code: otp() });
+  svc.lastOtpCounter = 0;
+  await rejects(svc.place({ token: p.token, code: otp() }), 400, /확인 시간이 지났습니다/);
+  const q = await svc.preview(domBuy());
+  svc.pending.get(q.token).expires = Date.now() - 1;
+  svc.lastOtpCounter = 0;
+  await rejects(svc.place({ token: q.token, code: otp() }), 400, /확인 시간이 지났습니다/);
+  assert.equal(calls.length, 1);
+});
+
+test('OTP 모드: 주문은 OTP 만, PIN 은 거부. 틀려도 토큰은 유지되어 다시 입력 가능', async () => {
+  const { svc, calls } = makeService();
+  const p = await svc.preview(domBuy());
+  await rejects(svc.place({ token: p.token, code: PIN }), 401, /OTP 번호가 틀렸습니다/);
+  await rejects(svc.place({ token: p.token, code: T.totp(OTP, Date.now() - 90_000) }), 401);
+  const r = await svc.place({ token: p.token, code: otp() });
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 1);
+});
+
+test('OTP 재사용 방지: 같은 번호는 다시 못 쓰고, 재시작해도 유지', async () => {
+  const { svc, dataDir } = makeService();
+  const code = otp();
+  await svc.place({ token: (await svc.preview(domBuy())).token, code });
+  await rejects(svc.place({ token: (await svc.preview(domBuy())).token, code }), 409, /이미 사용한 OTP/);
+  // 같은 DATA_DIR 로 새로 만든 서비스(=서버 재시작)도 막아야 함
+  const again = new OrderService({ ...svc.d, env: { DATA_DIR: dataDir, ORDER_ENABLED: '1', ORDER_OTP_SECRET: OTP, ORDER_PIN: PIN } });
+  await rejects(again.place({ token: (await again.preview(domBuy())).token, code }), 409);
+});
+
+test('PIN 모드(OTP 미설정): PIN 으로 주문', async () => {
+  const { svc } = makeService({ env: { ORDER_OTP_SECRET: '' } });
+  const r = await svc.place({ token: (await svc.preview(domBuy())).token, code: PIN });
+  assert.equal(r.ok, true);
+  await rejects(svc.place({ token: (await svc.preview(domBuy())).token, code: '000000' }), 401, /PIN이 틀렸습니다/);
+});
+
+test('인증 5번 실패하면 30분 잠금 (맞는 번호도 거부)', async () => {
+  const { svc } = makeService();
+  const p = await svc.preview(domBuy());
+  for (let i = 0; i < 4; i++) await rejects(svc.place({ token: p.token, code: '000000' }), 401);
+  await rejects(svc.place({ token: p.token, code: '000000' }), 423, /30분/);
+  await rejects(svc.place({ token: p.token, code: otp() }), 423);
+  assert.ok(svc.status().locked > 0);
+});
+
+// ---------- 키움 요청 형식 ----------
+test('키움 주문 요청 형식 (국내/미국, 지정가/시장가)', async () => {
+  const { svc, calls } = makeService();
+  const place = async (o) => { svc.lastOtpCounter = 0; return svc.place({ token: (await svc.preview(o)).token, code: otp() }); };
+  await place(domBuy());
+  await place({ market: 'dom', side: 'sell', priceType: 'market', code: '005930', qty: 2 });
+  await place({ market: 'us', side: 'buy', priceType: 'market', code: 'SPCX', qty: 1 });
+  await place({ market: 'us', side: 'sell', priceType: 'limit', code: 'SPCX', qty: 1, price: 160.25 });
+  assert.deepEqual(calls.map((c) => [c.endpoint, c.apiId, c.body]), [
+    ['/api/dostk/ordr', 'kt10000', { dmst_stex_tp: 'KRX', stk_cd: '005930', ord_qty: '1', ord_uv: '100000', trde_tp: '0', cond_uv: '' }],
+    ['/api/dostk/ordr', 'kt10001', { dmst_stex_tp: 'KRX', stk_cd: '005930', ord_qty: '2', ord_uv: '', trde_tp: '3', cond_uv: '' }],
+    ['/api/us/ordr', 'ust20000', { stex_tp: 'NY', stk_cd: 'SPCX', ord_qty: '1', ord_uv: '', trde_tp: '03' }],
+    ['/api/us/ordr', 'ust20001', { stex_tp: 'NY', stk_cd: 'SPCX', ord_qty: '1', ord_uv: '160.25', trde_tp: '00', stop_pric: '' }],
+  ]);
+});
+
+// ---------- 취소 ----------
+test('취소: 이 앱의 오늘 주문만, 한 번만, OTP 또는 PIN', async () => {
+  const { svc, calls } = makeService();
+  await svc.place({ token: (await svc.preview(domBuy())).token, code: otp() });
+  svc.lastOtpCounter = 0;
+  await svc.place({ token: (await svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 1, price: 150 })).token, code: otp() });
+  const [us, dom] = svc.todayOrders();
+  await rejects(svc.cancel({ ordNo: '9999999', code: PIN }), 400, /오늘 낸 주문만/);
+  await svc.cancel({ ordNo: dom.ordNo, code: PIN });
+  await rejects(svc.cancel({ ordNo: dom.ordNo, code: PIN }), 400, /이미 취소/);
+  svc.lastOtpCounter = 0;
+  await svc.cancel({ ordNo: us.ordNo, code: otp() });
+  assert.deepEqual(calls.slice(2).map((c) => [c.apiId, c.body]), [
+    ['kt10003', { dmst_stex_tp: 'KRX', orig_ord_no: dom.ordNo, stk_cd: '005930', cncl_qty: '0' }],
+    ['ust20003', { orig_ord_no: us.ordNo, stex_tp: 'NY', stk_cd: 'SPCX' }],
+  ]);
+  assert.deepEqual(svc.todayOrders().map((o) => o.cancelled), [true, true]);
+});
+
+// ---------- 거절 처리와 기록 ----------
+test('키움 거절: 장 시간 거절은 알기 쉬운 메시지, 사유·코드·장 상태를 기록', async () => {
+  const { svc, dataDir } = makeService({
+    fail: (apiId, body) => (body.stk_cd === '005930' ? '[2000](571489:장이 열리지않는 날입니다.)' : '[2000](RC4011) 주문수량이 매매단위에 맞지 않습니다'),
+    marketStatus: async () => ({ krx: { label: '휴장(주말)', canOrder: false }, us: { label: '정규장', canOrder: true } }),
+  });
+  await rejects(svc.place({ token: (await svc.preview(domBuy())).token, code: otp() }), 502, /^장 운영 시간이 아니어서 주문이 거절됐습니다\.\n\(키움 응답: \[2000\]\(571489/);
+  svc.lastOtpCounter = 0;
+  // 문구로는 모르지만 장 시간표상 주문 불가 시간이면 그 사실을 덧붙임
+  const { svc: svc2 } = makeService({
+    fail: () => '[2000](RC4011) 주문수량이 매매단위에 맞지 않습니다',
+    marketStatus: async () => ({ krx: { label: '휴장(주말)', canOrder: false } }),
+  });
+  await rejects(svc2.place({ token: (await svc2.preview(domBuy())).token, code: otp() }), 502, /휴장\(주말\) 상태라 장 시간 때문일 수 있습니다/);
+
+  const log = fs.readFileSync(path.join(dataDir, 'orders.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(log.length, 1);
+  assert.equal(log[0].ok, false);
+  assert.equal(log[0].reason, 'market_closed');
+  assert.equal(log[0].returnCode, 20);
+  assert.equal(log[0].session, '휴장(주말)');
+  assert.equal(log[0].error, '[2000](571489:장이 열리지않는 날입니다.)'); // 'kt10000 조회 실패 (HTTP 200):' 접두어 제거
+  assert.equal(svc.usedTodayKrw(), 0); // 실패한 주문은 한도에 안 쌓임
+});
