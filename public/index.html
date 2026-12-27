@@ -1089,7 +1089,7 @@ function renderOrder() {
         <tr><th>예상 금액</th><td><b>${fmtAmt(o.market, o.amount)}</b>${o.market === 'us' ? ` <span class="code">≈ ${won(o.amountKrw)}원</span>` : ''}</td></tr>
       </tbody></table>
       ${ord.preview.warnings.length ? `<div class="od-warn">${ord.preview.warnings.map((w) => `<div>⚠ ${esc(w)}</div>`).join('')}</div>` : ''}
-      <div class="od-row"><span>주문 PIN</span><input id="od-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20" placeholder="PIN 입력"></div>
+      ${authInput('place')}
       <div class="hint2" id="od-timer"></div>
       <div class="od-err">${esc(ord.err)}</div>
       <div class="od-actions"><button type="button" class="back" data-act="back">뒤로</button>
@@ -1103,7 +1103,7 @@ function renderOrder() {
     const o = ord.target;
     html = `<div class="od-head"><b>주문 취소</b>${modeBadge()}<button class="x" data-act="close" title="닫기">✕</button></div>
       <div>${esc(o.market === 'us' ? o.code : (o.name || o.code))} ${sideName(o.side)} ${won(o.qty)}주 (주문번호 ${esc(o.ordNo)})의 남은 수량을 모두 취소합니다.</div>
-      <div class="od-row"><span>주문 PIN</span><input id="od-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20" placeholder="PIN 입력"></div>
+      ${authInput('cancel')}
       <div class="od-err">${esc(ord.err)}</div>
       <div class="od-actions"><button type="button" class="back" data-act="close">닫기</button><button type="button" class="go sell" data-act="cancel">취소 주문 실행</button></div>`;
   }
@@ -1111,6 +1111,16 @@ function renderOrder() {
   const pin = dlg.querySelector('#od-pin');
   if (pin) { pin.focus(); pin.addEventListener('keydown', (e) => { if (e.key === 'Enter') dlg.querySelector('[data-act="place"],[data-act="cancel"]')?.click(); }); }
   if (ord.step === 'confirm') startTimer();
+}
+
+// 인증 입력칸: 주문은 OTP(설정 시), 취소는 OTP 또는 PIN
+function authInput(kind) {
+  const otp = orderInfo?.auth === 'otp';
+  const both = kind === 'cancel' && (orderInfo?.cancelAuth || []).length > 1;
+  const label = both ? 'OTP / PIN' : otp ? 'OTP 번호' : '주문 PIN';
+  const ph = both ? 'OTP 6자리 또는 PIN' : otp ? 'OTP 앱의 6자리 번호' : 'PIN 입력';
+  return `<div class="od-row"><span>${label}</span><input id="od-pin" ${otp && !both ? 'type="text" maxlength="6" autocomplete="one-time-code"' : 'type="password" maxlength="20" autocomplete="off"'}
+    inputmode="numeric" placeholder="${ph}"></div>`;
 }
 
 let odTimer = 0;
@@ -1160,11 +1170,11 @@ dlg.addEventListener('click', async (e) => {
       ord.expiresAt = Date.now() + ord.preview.expiresIn * 1000;
       ord.step = 'confirm'; ord.err = '';
     } else if (act === 'place') {
-      ord.result = await postJson('/api/order/place', { token: ord.preview.token, pin: document.getElementById('od-pin').value });
+      ord.result = await postJson('/api/order/place', { token: ord.preview.token, code: document.getElementById('od-pin').value });
       ord.step = 'done'; ord.err = '';
       afterOrderChange();
     } else if (act === 'cancel') {
-      const r = await postJson('/api/order/cancel', { ordNo: ord.target.ordNo, pin: document.getElementById('od-pin').value });
+      const r = await postJson('/api/order/cancel', { ordNo: ord.target.ordNo, code: document.getElementById('od-pin').value });
       closeOrder(); toastMsg(r.message); afterOrderChange();
       return;
     }
@@ -1195,7 +1205,7 @@ async function loadOrders() {
     const items = r.items || [];
     document.getElementById('nav-orders').textContent = items.filter((x) => x.ok).length || '';
     document.getElementById('orders-sum').textContent = orderInfo?.enabled
-      ? `${isRealMode() ? '실전투자' : '모의투자'} · 오늘 사용 ${won(orderInfo.usedTodayKrw)}원 / 하루 한도 ${won(orderInfo.dailyMaxKrw)}원 · 1회 한도 ${won(orderInfo.maxKrw)}원${orderInfo.locked ? ` · PIN 잠금 ${orderInfo.locked}분 남음` : ''}`
+      ? `${isRealMode() ? '실전투자' : '모의투자'} · 오늘 사용 ${won(orderInfo.usedTodayKrw)}원 / 하루 한도 ${won(orderInfo.dailyMaxKrw)}원 · 1회 한도 ${won(orderInfo.maxKrw)}원${orderInfo.locked ? ` · 인증 잠금 ${orderInfo.locked}분 남음` : ''}`
       : '';
     if (!items.length) { el.innerHTML = '<tbody><tr><td class="empty">오늘 이 앱에서 낸 주문이 없습니다.</td></tr></tbody>'; return; }
     el.innerHTML = `<thead><tr><th class="nosort">시간</th><th class="nosort">종목</th><th class="nosort">구분</th><th class="nosort">가격</th><th class="nosort">수량</th><th class="nosort">예상 금액</th><th class="nosort">결과</th><th class="nosort"></th></tr></thead><tbody>${items.map((o) => `

@@ -2,9 +2,10 @@
 //
 // 안전장치
 //  - ORDER_ENABLED=1 일 때만 동작 (기본 꺼짐)
-//  - 주문마다 ORDER_PIN 확인. 5번 틀리면 30분 동안 주문 잠금
+//  - 주문 인증: ORDER_OTP_SECRET 이 있으면 OTP(TOTP, 한 번 쓴 번호 재사용 불가), 없으면 ORDER_PIN.
+//    취소는 OTP 또는 PIN 중 설정된 것 아무거나. 5번 틀리면 30분 동안 주문 잠금
 //  - 1회 한도(ORDER_MAX_KRW), 하루 누적 한도(ORDER_DAILY_MAX_KRW). 미국 주문은 환율로 원화 환산해 계산
-//  - 2단계: preview(검증·금액 계산, 60초짜리 1회용 토큰 발급) → place(토큰 + PIN 으로 실행)
+//  - 2단계: preview(검증·금액 계산, 60초짜리 1회용 토큰 발급) → place(토큰 + OTP/PIN 으로 실행)
 //  - 모든 주문/취소 시도를 DATA_DIR/orders.jsonl 에 기록
 //  - 취소는 이 앱에서 낸 오늘 주문만 가능
 //  - 챗봇에는 주문 기능을 주지 않는다 (chat.js 참고)
@@ -13,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { classifyOrderError } = require('./market');
+const { verifyTotp, base32Decode } = require('./totp');
 
 const PIN_FAIL_LIMIT = 5;
 const PIN_LOCK_MS = 30 * 60_000;
@@ -29,6 +31,7 @@ class OrderService {
     const env = deps.env || process.env;
     this.mode = deps.mode;
     this.pin = env.ORDER_PIN || '';
+    this.otpSecret = (env.ORDER_OTP_SECRET || '').replace(/\s/g, '').toUpperCase();
     this.maxKrw = Number(env.ORDER_MAX_KRW) || 1_000_000;
     this.dailyMaxKrw = Number(env.ORDER_DAILY_MAX_KRW) || 3_000_000;
     this.dataDir = env.DATA_DIR || path.join(__dirname, 'data');
@@ -38,19 +41,29 @@ class OrderService {
     this.lockedUntil = 0;
 
     this.enabled = false;
-    this.reason = '.env 에 ORDER_ENABLED=1 과 ORDER_PIN 을 설정하면 주문할 수 있습니다.';
+    this.reason = '.env 에 ORDER_ENABLED=1 과 ORDER_OTP_SECRET(또는 ORDER_PIN)을 설정하면 주문할 수 있습니다.';
+    let otpOk = false;
+    try { otpOk = !!this.otpSecret && base32Decode(this.otpSecret).length >= 10; } catch {}
+    const pinOk = /^\d{6,}$/.test(this.pin);
+    this.authMode = otpOk ? 'otp' : 'pin';
     if (env.ORDER_ENABLED === '1') {
-      if (!/^\d{6,}$/.test(this.pin)) this.reason = 'ORDER_PIN 은 6자리 이상 숫자로 정하세요.';
+      if (this.otpSecret && !otpOk) this.reason = 'ORDER_OTP_SECRET 형식이 올바르지 않습니다. `node scripts/otp-setup.js` 로 새로 만드세요.';
+      else if (!otpOk && !pinOk) this.reason = this.pin ? 'ORDER_PIN 은 6자리 이상 숫자로 정하세요.' : 'ORDER_OTP_SECRET 또는 ORDER_PIN 을 설정하세요.';
       else if (this.maxKrw > this.dailyMaxKrw) this.reason = 'ORDER_MAX_KRW 가 ORDER_DAILY_MAX_KRW 보다 큽니다.';
       else { this.enabled = true; this.reason = null; }
     }
+    this.pinOk = pinOk;
     this.pinHash = crypto.createHash('sha256').update(this.pin).digest();
+    // 한 번 쓴 OTP 번호는 다시 받지 않음 (재시작해도 유지)
+    this.otpStateFile = path.join(this.dataDir, 'otp-state.json');
+    try { this.lastOtpCounter = JSON.parse(fs.readFileSync(this.otpStateFile, 'utf8')).lastCounter || 0; } catch { this.lastOtpCounter = 0; }
   }
 
   status() {
     return {
       enabled: this.enabled, reason: this.reason, mode: this.mode,
       maxKrw: this.maxKrw, dailyMaxKrw: this.dailyMaxKrw,
+      auth: this.authMode, cancelAuth: [this.authMode === 'otp' && 'otp', this.pinOk && 'pin'].filter(Boolean),
       usedTodayKrw: this.enabled ? this.usedTodayKrw() : 0,
       locked: this.lockedUntil > Date.now() ? Math.ceil((this.lockedUntil - Date.now()) / 60_000) : 0,
     };
@@ -102,10 +115,10 @@ class OrderService {
     return { token, expiresIn: TOKEN_TTL_MS / 1000, order, warnings, mode: this.mode, remainingKrw: this.dailyMaxKrw - used };
   }
 
-  // ---------- 2단계: PIN 확인 후 주문 실행 ----------
-  async place({ token, pin }, meta = {}) {
+  // ---------- 2단계: OTP(또는 PIN) 확인 후 주문 실행 ----------
+  async place({ token, code, pin }, meta = {}) {
     this.assertEnabled();
-    this.checkPin(pin);
+    this.checkAuth(code ?? pin, { allowPin: this.authMode === 'pin' });
     const p = this.pending.get(String(token || ''));
     this.pending.delete(String(token || ''));
     if (!p || p.expires < Date.now()) throw new OrderError('확인 시간이 지났습니다. 처음부터 다시 주문하세요.');
@@ -139,9 +152,9 @@ class OrderService {
   }
 
   // ---------- 취소 (이 앱에서 낸 오늘 주문만) ----------
-  async cancel({ ordNo, pin }, meta = {}) {
+  async cancel({ ordNo, code, pin }, meta = {}) {
     this.assertEnabled();
-    this.checkPin(pin);
+    this.checkAuth(code ?? pin, { allowPin: this.pinOk, allowOtp: this.authMode === 'otp' }); // 취소는 둘 중 아무거나
     const target = this.todayOrders().find((x) => x.ordNo === String(ordNo || ''));
     if (!target) throw new OrderError('이 앱에서 오늘 낸 주문만 취소할 수 있습니다.');
     if (target.cancelled) throw new OrderError('이미 취소한 주문입니다.');
@@ -179,18 +192,31 @@ class OrderService {
     if (!this.enabled) throw new OrderError(this.reason, 403);
   }
 
-  checkPin(pin) {
+  // 주문 인증. allowOtp/allowPin 중 하나라도 맞으면 통과. 틀린 횟수는 OTP/PIN 합산
+  checkAuth(code, { allowOtp = this.authMode === 'otp', allowPin = false } = {}) {
     const now = Date.now();
-    if (this.lockedUntil > now) throw new OrderError(`PIN 을 여러 번 틀려 주문이 ${Math.ceil((this.lockedUntil - now) / 60_000)}분 동안 잠겼습니다.`, 423);
-    const ok = crypto.timingSafeEqual(crypto.createHash('sha256').update(String(pin || '')).digest(), this.pinHash);
-    if (ok) { this.pinFails = 0; return; }
+    if (this.lockedUntil > now) throw new OrderError(`인증을 여러 번 틀려 주문이 ${Math.ceil((this.lockedUntil - now) / 60_000)}분 동안 잠겼습니다.`, 423);
+    const c = String(code || '').trim();
+    if (allowOtp && /^\d{6}$/.test(c)) {
+      const counter = verifyTotp(this.otpSecret, c);
+      if (counter !== null) {
+        if (counter <= this.lastOtpCounter) throw new OrderError('이미 사용한 OTP 번호입니다. OTP 앱에 다음 번호가 나오면 입력하세요.', 409);
+        this.lastOtpCounter = counter;
+        try { fs.mkdirSync(this.dataDir, { recursive: true }); fs.writeFileSync(this.otpStateFile, JSON.stringify({ lastCounter: counter })); } catch {}
+        this.pinFails = 0;
+        return 'otp';
+      }
+    }
+    if (allowPin && crypto.timingSafeEqual(crypto.createHash('sha256').update(c).digest(), this.pinHash)) { this.pinFails = 0; return 'pin'; }
+    // 조사: 'OTP 번호를/가', 'PIN을/이'
+    const [what, obj, subj] = allowOtp && allowPin ? ['OTP 또는 PIN', '을', '이'] : allowOtp ? ['OTP 번호', '를', '가'] : ['PIN', '을', '이'];
     this.pinFails++;
     if (this.pinFails >= PIN_FAIL_LIMIT) {
       this.lockedUntil = now + PIN_LOCK_MS; this.pinFails = 0;
-      console.warn('[경고] 주문 PIN 을 5번 틀려 30분 동안 주문을 잠갔습니다.');
-      throw new OrderError('PIN 을 5번 틀려 30분 동안 주문이 잠겼습니다.', 423);
+      console.warn(`[경고] 주문 인증을 ${PIN_FAIL_LIMIT}번 틀려 30분 동안 주문을 잠갔습니다.`);
+      throw new OrderError(`${what}${obj} ${PIN_FAIL_LIMIT}번 틀려 30분 동안 주문이 잠겼습니다.`, 423);
     }
-    throw new OrderError(`PIN 이 틀렸습니다. (${PIN_FAIL_LIMIT - this.pinFails}번 남음)`, 401);
+    throw new OrderError(`${what}${subj} 틀렸습니다. (${PIN_FAIL_LIMIT - this.pinFails}번 남음)`, 401);
   }
 
   validate(input) {

@@ -944,7 +944,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(`키움 포트폴리오 대시보드: http://${IS_LOOPBACK ? 'localhost' : HOST}:${PORT}  (${MODE === 'mock' ? '모의투자' : '실전투자'})${DASH_PASSWORD ? ' · 비밀번호 사용' : ''}`);
   console.log(chatInfo.enabled ? `챗봇: ${chatInfo.provider} · ${chatInfo.model}${chatInfo.webSearch ? ` · 웹 검색 ${chatInfo.webSearch}` : ' · 웹 검색 없음'}` : '챗봇: 꺼짐 (' + chatInfo.reason + ')');
-  console.log(orders.enabled ? `주문: 켜짐 (1회 ${orders.maxKrw.toLocaleString()}원 · 하루 ${orders.dailyMaxKrw.toLocaleString()}원 한도, 기록 ${orders.logFile})` : '주문: 꺼짐');
+  console.log(orders.enabled ? `주문: 켜짐 (${orders.authMode === 'otp' ? 'OTP 인증' : 'PIN 인증'} · 1회 ${orders.maxKrw.toLocaleString()}원 · 하루 ${orders.dailyMaxKrw.toLocaleString()}원 한도, 기록 ${orders.logFile})` : '주문: 꺼짐');
   // 첫 검색이 느리지 않도록 종목 목록을 미리 받아 둠
   getMaster().then((items) => console.log(`종목 목록 ${items.length.toLocaleString()}개 준비됨`))
     .catch((e) => console.warn('[경고] 종목 목록 미리 받기 실패 (검색 시 다시 시도):', e.message));

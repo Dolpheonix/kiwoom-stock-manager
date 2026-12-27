@@ -82,7 +82,7 @@ caddy version   # v2.8 이상 확인
 
 ```powershell
 ssh -i stock-key.pem ubuntu@<탄력적IP> "mkdir -p ~/stock-manager"
-scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js market.js package.json public deploy ubuntu@<탄력적IP>:~/stock-manager/
+scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js market.js totp.js scripts package.json public deploy ubuntu@<탄력적IP>:~/stock-manager/
 ```
 
 ## 7. 서버에 `.env` 만들기
@@ -143,11 +143,13 @@ journalctl -u caddy -n 30          # certificate obtained 확인
 
 ```ini
 ORDER_ENABLED=1
-ORDER_PIN=6자리_이상_숫자
+ORDER_OTP_SECRET=...           # 아래 OTP 등록에서 만든 값
+ORDER_PIN=6자리_이상_숫자       # 선택 (취소용)
 ORDER_MAX_KRW=1000000
 ORDER_DAILY_MAX_KRW=3000000
 ```
 
+- **OTP 등록:** 서버에서 `cd ~/kiwoom-stock-manager && node scripts/otp-setup.js`를 실행해 나온 키를 OTP 앱에 등록하고 `.env`에 넣습니다. 그다음 `node scripts/otp-setup.js check`로 확인합니다. 키가 화면에 남지 않도록 끝나면 `clear`를 실행합니다.
 - 주문 기록은 `/var/lib/stock-manager/orders.jsonl`에 남습니다(`sudo tail /var/lib/stock-manager/orders.jsonl`).
 - 인터넷에 열린 서버이므로 `DASHBOARD_PASSWORD`는 길게, `ORDER_PIN`은 그것과 다르게 정하세요.
 
@@ -156,7 +158,7 @@ ORDER_DAILY_MAX_KRW=3000000
 PC에서 파일을 다시 올린 뒤 서버에서 재시작합니다.
 
 ```powershell
-scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js market.js package.json public ubuntu@<탄력적IP>:~/stock-manager/
+scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js market.js totp.js scripts package.json public ubuntu@<탄력적IP>:~/stock-manager/
 ssh -i stock-key.pem ubuntu@<탄력적IP> "sudo systemctl restart stock-manager"
 ```
 
