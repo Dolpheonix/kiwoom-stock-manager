@@ -16,7 +16,7 @@ npm start
 
 브라우저에서 http://localhost:3000 을 엽니다.
 
-클라우드 서버(Oracle Cloud 무료 플랜 등)에 올리는 방법은 [DEPLOY.md](DEPLOY.md)에 있습니다. 서버에 올릴 때는 `.env`에 `DASHBOARD_PASSWORD`를 넣어 접속 비밀번호를 걸어야 합니다. 비밀번호를 넣으면 모든 화면에서 아이디와 비밀번호를 묻습니다. 비밀번호 없이 `HOST`를 외부 주소로 바꾸면 서버가 시작되지 않습니다.
+AWS EC2 서버에 올리는 방법은 [DEPLOY.md](DEPLOY.md)에 있습니다. 서버에 올릴 때는 `.env`에 `DASHBOARD_PASSWORD`를 넣어 접속 비밀번호를 걸어야 합니다. 비밀번호를 넣으면 모든 화면에서 아이디와 비밀번호를 묻습니다. 비밀번호 없이 `HOST`를 외부 주소로 바꾸면 서버가 시작되지 않습니다.
 
 ## 구성
 
