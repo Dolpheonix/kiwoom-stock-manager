@@ -59,9 +59,21 @@ ssh -i stock-key.pem ubuntu@<탄력적IP>
 
 ```bash
 sudo apt update
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt install -y nodejs caddy
-node -v   # v22.x 확인
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt install -y nodejs
+node -v   # v24.x 확인
+```
+
+Caddy는 Ubuntu 기본 패키지가 오래된 버전(2.6)이라 Caddy 공식 저장소에서 설치합니다.
+
+```bash
+sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+sudo apt update
+sudo apt install -y caddy
+caddy version   # v2.8 이상 확인
 ```
 
 ## 6. 파일 올리기 (PC에서)
@@ -141,7 +153,8 @@ ssh -i stock-key.pem ubuntu@<탄력적IP> "sudo systemctl restart stock-manager"
 | ssh가 `UNPROTECTED PRIVATE KEY FILE`로 거부됨 | 4단계의 `icacls` 명령으로 키 파일 권한 줄이기 |
 | ssh 시간 초과 | 보안 그룹 22번 소스가 지금 내 IP인지 (집 IP가 바뀌면 다시 "내 IP"로 수정) |
 | 웹 접속 시간 초과 | 보안 그룹에 80, 443이 열려 있는지 |
-| 인증서 오류, Caddy 로그에 실패 | 도메인이 탄력적 IP를 가리키는지, 80번 포트가 열려 있는지 |
+| `ERR_SSL_PROTOCOL_ERROR`, Caddy 로그에 `no solvers available` | 인증서 발급 실패. 보안 그룹에 80·443이 **0.0.0.0/0**으로 열려 있는지, 주소의 IP가 탄력적 IP와 같은지 |
+| Caddy 로그에 `caddy_legacy_user_removed` | 오래된 Caddy(Ubuntu 기본 2.6)가 ZeroSSL로 넘어가다 실패한 것. Caddyfile 맨 위의 `cert_issuer acme` 블록을 넣거나, 5단계대로 공식 저장소의 Caddy로 다시 설치 |
 | 화면은 뜨는데 "조회 실패" | 키움 포털에 탄력적 IP를 등록했는지 (`journalctl -u stock-manager`에서 키움 오류 메시지 확인) |
 | 서버가 바로 꺼짐 | `journalctl -u stock-manager` 확인. `.env` 키 누락이나 비밀번호 12자 미만이면 이유가 로그에 나옴 |
 | 429 "잠시 차단" | 비밀번호를 10번 틀림. 15분 기다리거나 `sudo systemctl restart stock-manager` |
