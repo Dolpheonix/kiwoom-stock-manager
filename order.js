@@ -76,6 +76,7 @@ class OrderService {
     const o = this.validate(input);
     const quote = await this.d.getQuote(o.market, o.code);
     if (!quote?.curPrice) throw new OrderError('현재가를 확인할 수 없는 종목입니다.');
+    if (o.market === 'us' && quote.code) o.code = quote.code; // 시세 조회가 찾아 준 실제 코드로 주문
     o.name = quote.name || o.code;
     if (o.market === 'us') o.exchange = quote.exchange || await this.d.findUsExchange(o.code);
 
@@ -331,10 +332,11 @@ class OrderService {
     const market = input.market === 'us' ? 'us' : input.market === 'dom' ? 'dom' : null;
     const side = input.side === 'buy' || input.side === 'sell' ? input.side : null;
     const priceType = input.priceType === 'market' ? 'market' : input.priceType === 'limit' ? 'limit' : null;
-    const code = String(input.code || '').trim().toUpperCase();
+    const rawCode = String(input.code || '').trim();
+    const code = market === 'us' ? rawCode : rawCode.toUpperCase(); // 미국 코드는 대소문자 구분 (예: BRKb)
     const qty = Number(input.qty);
     if (!market || !side || !priceType) throw new OrderError('주문 정보가 올바르지 않습니다.');
-    if (!(market === 'dom' ? /^[0-9A-Z]{6}$/ : /^[A-Z0-9.]{1,12}$/).test(code)) throw new OrderError('종목코드가 올바르지 않습니다.');
+    if (!(market === 'dom' ? /^[0-9A-Z]{6}$/ : /^[A-Za-z0-9.]{1,12}$/).test(code)) throw new OrderError('종목코드가 올바르지 않습니다.');
     if (!Number.isInteger(qty) || qty < 1 || qty > 1_000_000) throw new OrderError('수량은 1주 이상 정수로 입력하세요.');
     let price = null;
     if (priceType === 'limit') {

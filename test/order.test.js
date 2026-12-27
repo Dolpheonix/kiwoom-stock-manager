@@ -325,3 +325,17 @@ test('정정: 이미 체결됐거나 한도를 넘으면 거부, 미국은 ust20
   const mkt = await svc.place({ token: (await svc.preview(domBuy({ priceType: 'market', price: undefined }))).token, code: otp() });
   await rejects(svc.modify({ ordNo: mkt.ordNo, price: 99000, code: otp() }), 400, /지정가 주문만/);
 });
+
+test('미국 종목코드는 대소문자를 지키고, 시세 조회가 찾아 준 실제 코드로 주문 (BRKb)', async () => {
+  const { svc, calls } = makeService();
+  const seen = [];
+  svc.d.getQuote = async (market, code) => { seen.push(code); return { code: 'BRKb', name: '버크셔 해서웨이 B', curPrice: 150, exchange: 'NY' }; };
+  for (const input of ['BRKb', 'brkb', 'BRK.B']) {
+    svc.lastOtpCounter = 0;
+    const p = await svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: input, qty: 1, price: 150 });
+    await svc.place({ token: p.token, code: otp() });
+    assert.equal(calls.at(-1).body.stk_cd, 'BRKb');
+  }
+  assert.deepEqual(seen, ['BRKb', 'brkb', 'BRK.B']); // 입력을 대문자로 바꾸지 않고 넘김
+  assert.equal((await svc.preview(domBuy({ code: '0001a0' }))).order.code, '0001A0'); // 국내는 대문자로
+});
