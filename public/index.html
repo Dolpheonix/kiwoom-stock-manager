@@ -196,6 +196,12 @@
   .od-sum { background: var(--bg); border-radius: 10px; padding: 10px 12px; font-variant-numeric: tabular-nums; }
   .od-sum .big { font-size: 20px; font-weight: 700; }
   .od-err { color: var(--up); font-size: 13px; white-space: pre-wrap; }
+  .cash-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .kv { display: grid; grid-template-columns: 1fr auto; row-gap: 6px; column-gap: 12px; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .kv span { color: var(--muted); } .kv b { font-weight: 600; text-align: right; }
+  .kv .em { color: var(--text); font-size: 18px; }
+  #cash-sched tr.move td { background: color-mix(in srgb, #f59e0b 9%, transparent); }
+  .cash-note { font-size: 13px; color: var(--muted); margin: 10px 2px 0; line-height: 1.6; }
   .mkts { display: inline-flex; gap: 6px; flex-wrap: wrap; }
   .mk { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 10px; border-radius: 999px;
         border: 1px solid var(--line); background: var(--card); color: var(--muted); white-space: nowrap; }
@@ -250,6 +256,8 @@
       <section class="cards" id="cards"><div class="card"><div class="label">불러오는 중…</div></div></section>
       <h2>시장별 현황</h2>
       <section class="cards" id="market-cards"></section>
+      <h2>예수금 상세 <small>결제일 기준</small></h2>
+      <div id="cash-detail"></div>
     </section>
 
     <section class="view" data-view="dom" hidden>
@@ -862,6 +870,46 @@ function renderWatch() {
   renderTable('watch', { holdings: items }, '이 그룹에 종목이 없습니다.');
 }
 
+// 예수금 상세: 원화/달러 예수금과 미국주식 결제일별 정산 예정 (환전 타이밍 확인용)
+function renderCash(d, u) {
+  const el = document.getElementById('cash-detail');
+  const kd = d?.deposit, ud = u?.deposit, st = u?.settlement;
+  const row = (k, v, em) => `<span>${k}</span><b class="${em ? 'em' : ''}">${v}</b>`;
+  const krw = kd ? `<div class="card"><div class="label">원화 (국내주식)</div><div class="kv">
+      ${row('주문가능금액', won(kd.orderable) + '원', true)}
+      ${row('예수금', won(kd.cash) + '원')}
+      ${row('D+1 추정예수금', won(kd.d1) + '원')}
+      ${row('D+2 추정예수금', won(kd.d2) + '원')}
+      ${row('출금가능금액', won(kd.withdrawable) + '원')}
+    </div></div>` : '<div class="card"><div class="label">원화</div><div class="code">조회 실패</div></div>';
+  const usdc = ud ? `<div class="card"><div class="label">달러 (미국주식)</div><div class="kv">
+      ${row('주문가능금액', '$' + usd(ud.usdOrderable), true)}
+      ${row('외화예수금', '$' + usd(ud.usd))}
+      ${row('출금가능금액', '$' + usd(ud.usdWithdrawable))}
+      ${st?.sellFxRate ? row('매도환율', usd(st.sellFxRate) + '원') : ''}
+      ${st?.krwOrderSet ? row('해외원화주문설정금', won(st.krwOrderSet) + '원') : ''}
+    </div></div>` : '<div class="card"><div class="label">달러</div><div class="code">조회 실패</div></div>';
+
+  let sched = '';
+  if (st?.days?.length) {
+    const fmtD = (v) => new Date(`${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}T00:00:00+09:00`)
+      .toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', timeZone: 'Asia/Seoul' });
+    const dash = '<span class="code">-</span>';
+    const signed = (n) => (n ? `<span class="${cls(n)}">${n > 0 ? '+' : '-'}$${usd(Math.abs(n))}</span>` : dash);
+    sched = `<section class="table-card"><div class="table-scroll"><table id="cash-sched">
+      <thead><tr><th class="nosort">국내 결제일</th><th class="nosort">매수 정산</th><th class="nosort">매도 정산</th><th class="nosort">정산금</th><th class="nosort">달러 예수금</th><th class="nosort">원화 환산 인출가능</th></tr></thead>
+      <tbody>${st.days.map((x) => `<tr class="${x.usdSettle ? 'move' : ''}">
+        <td>${fmtD(x.date)} <span class="code">D+${x.day}</span></td>
+        <td>${x.usdBuy ? '$' + usd(x.usdBuy) : dash}</td>
+        <td>${x.usdSell ? '$' + usd(x.usdSell) : dash}</td>
+        <td>${signed(x.usdSettle)}</td>
+        <td>$${usd(x.usdCash)}</td>
+        <td>${won(x.krwWithdrawable)}원</td></tr>`).join('')}</tbody></table></div></section>`;
+  }
+  el.innerHTML = `<div class="cash-grid">${krw}${usdc}</div>${sched}
+    <p class="cash-note">미국주식을 팔면 대금은 국내 결제일에 달러 예수금으로 들어옵니다. 달러를 원화로 바꾸는 환전은 키움 API로 할 수 없어서 영웅문이나 키움 앱에서 해야 합니다. 환전한 원화는 국내 주문가능금액에 반영됩니다.</p>`;
+}
+
 function addWeights(holdings, evalKey) {
   const total = holdings.reduce((a, h) => a + h[evalKey], 0);
   holdings.forEach((h) => { h.weight = total ? (h[evalKey] / total) * 100 : 0; });
@@ -948,6 +996,7 @@ function render() {
   document.getElementById('market-cards').innerHTML = mk.map((x) => `
     <${x.href ? `a href="${x.href}"` : 'div'} class="card link"><div class="label">${x.label}${x.href ? ' ›' : ''}</div><div class="value">${x.value}</div><div class="sub">${x.sub}</div></${x.href ? 'a' : 'div'}>
   `).join('');
+  renderCash(d, u);
 
   if (d.summary) {
     const s = d.summary;

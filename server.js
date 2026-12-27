@@ -146,8 +146,10 @@ async function getPortfolio() {
     const dep = await callTr('/api/dostk/acnt', 'kt00001', { qry_tp: '3' });
     deposit = {
       cash: num(dep.entr),             // 예수금
+      d1: num(dep.d1_entra),           // D+1 추정예수금
       d2: num(dep.d2_entra),           // D+2 추정예수금
-      orderable: num(dep.ord_alow_amt) // 주문가능금액
+      orderable: num(dep.ord_alow_amt), // 주문가능금액
+      withdrawable: num(dep.pymn_alow_amt), // 출금가능금액
     };
   } catch (e) {
     console.warn('[경고] 예수금 조회 실패:', e.message);
@@ -192,10 +194,32 @@ async function getUsPortfolio() {
     const usd = (dep.result_list || []).find((r) => r.crnc_code === 'USD') || {};
     deposit = {
       usd: num(usd.fc_entra),             // 외화예수금
-      usdOrderable: num(usd.fc_ord_alowa) // 외화주문가능금액
+      usdOrderable: num(usd.fc_ord_alowa), // 외화주문가능금액
+      usdWithdrawable: num(usd.fc_pymn_alowa), // 외화출금가능금액
     };
   } catch (e) {
     console.warn('[경고] 해외 예수금 조회 실패:', e.message);
+  }
+
+  // ust21160: 미국주식 예수금 상세 — 결제일(D0~D4)별 정산 예정과 원화 환산 인출가능금
+  let settlement = null;
+  try {
+    const r = await callTr('/api/us/acnt', 'ust21160', {});
+    settlement = {
+      sellFxRate: num(r.usd_exch_rate),          // 매도환율(USD)
+      krwOrderSet: num(r.krw_ord_set_amt),       // 해외원화주문설정금
+      days: [0, 1, 2, 3, 4].map((i) => ({
+        day: i,
+        date: String(r[`d${i}_setl_dt`] || '').trim(),  // 국내 결제일 YYYYMMDD
+        usdCash: num(r[`d${i}_usd_fx_entr`]),            // 그날 외화예수금(USD)
+        usdSettle: num(r[`d${i}_usd_exct_amt`]),         // 해외정산금(+ 들어옴 / - 나감)
+        usdBuy: num(r[`d${i}_usd_buy_excta`]),           // 매수정산금
+        usdSell: num(r[`d${i}_usd_sell_excta`]),         // 매도정산금
+        krwWithdrawable: num(r[`d${i}_won_conv_alow_ch`]), // 원화환산 추정 인출가능금
+      })).filter((x) => x.date),
+    };
+  } catch (e) {
+    console.warn('[경고] 미국 예수금 상세 조회 실패:', e.message);
   }
 
   const holdings = (bal.result_list || []).map((h) => ({
@@ -233,6 +257,7 @@ async function getUsPortfolio() {
       fxRate: holdings[0]?.fxRate || 0,
     },
     deposit,
+    settlement,
     holdings,
   };
 }
