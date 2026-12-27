@@ -144,7 +144,7 @@ Google Authenticator, Microsoft Authenticator 같은 OTP 앱(TOTP, 30초·6자�
 
 모든 화면 오른쪽 아래의 **AI** 버튼을 누르면 채팅 창이 열립니다. 계좌, 시세, 차트, 순위, 관심종목을 직접 조회해서 답합니다. 예: "내 포트폴리오 요약해줘", "이 종목 최근 추세 어때?", "오늘 코스닥 거래대금 상위 알려줘".
 
-- `.env`에 `DEEPSEEK_API_KEY` 또는 `OPENAI_API_KEY`를 넣으면 켜집니다. 둘 다 있으면 `CHAT_PROVIDER`로 고르고, 모델은 `CHAT_MODEL`로 바꿉니다(기본 `deepseek-chat`, `gpt-5-mini`).
+- `.env`에 `DEEPSEEK_API_KEY` 또는 `OPENAI_API_KEY`를 넣으면 켜집니다. 둘 다 있으면 `CHAT_PROVIDER`로 고르고, 모델은 `CHAT_MODEL`로 바꿉니다(기본 `deepseek-chat`, `gpt-5-mini`). OpenAI 추론 강도는 `CHAT_REASONING_EFFORT`로 정하며, 도구와 추론을 함께 쓰지 못하는 모델은 자동으로 추론을 끄고 다시 요청합니다.
 - `TAVILY_API_KEY` 또는 `BRAVE_API_KEY`를 넣으면 웹 검색(뉴스 등)도 씁니다. DeepSeek API에는 검색 기능이 없어서 별도 검색 API를 도구로 붙였습니다.
 - 질문할 때마다 계좌 요약(보유 종목, 금액, 손익, 예수금)과 지금 보는 화면(메뉴, 열어 둔 종목)이 함께 전송됩니다. 그래서 "이 종목"이라고만 해도 알아듣습니다. **계좌 정보가 DeepSeek/OpenAI 서버로 전송된다는 점**을 알고 쓰세요.
 - 챗봇은 조회만 할 수 있습니다. 주문 기능은 도구로 주지 않았고, 주문은 화면의 매수/매도 버튼으로만 할 수 있습니다.
