@@ -113,7 +113,9 @@ const ymd = (t) => `${t.year}-${String(t.month).padStart(2, '0')}-${String(t.day
 // ---------- 주문 거절 사유 분류 ----------
 // 키움은 장 시간 거절에 대한 별도 오류코드를 문서화하지 않았고 return_msg 문구로만 알려준다.
 // 그래서 문구로 추정하고, 실제 문구는 주문 기록(orders.jsonl)에 남겨 나중에 보완한다.
-const MARKET_CLOSED_RE = /장\s*(종료|마감|운영|시작\s*전|개시\s*전)|주문\s*(가능\s*)?시간|거래\s*시간|매매\s*시간|휴장|장중이\s*아|접수\s*시간|시간외/;
+// 실제로 확인한 문구:
+//   [2000](571563:주문불가능한날입니다   (주말 국내 주문)
+const MARKET_CLOSED_RE = /장\s*(종료|마감|운영|시작\s*전|개시\s*전)|주문\s*(가능\s*)?시간|주문\s*불\s*가능한?\s*(날|일|시간)|거래\s*(시간|일이\s*아)|매매\s*시간|영업일이\s*아|휴장|장중이\s*아|접수\s*시간|시간외/;
 function classifyOrderError(msg) {
   return MARKET_CLOSED_RE.test(String(msg || '')) ? 'market_closed' : 'rejected';
 }
