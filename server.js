@@ -53,6 +53,28 @@ if (DASH_PASSWORD && DASH_PASSWORD.length < 12) {
 // ---------- 토큰 관리 ----------
 let tokenCache = { token: null, expiresAt: 0 };
 
+// ---------- 긴급 차단 ----------
+// 켜지면 키움 API 호출(토큰 발급 포함)과 주문·챗봇을 모두 막는다. 서버를 재시작하면 풀린다.
+let lockdown = null; // { at, ip, revoked, revokeError }
+class LockdownError extends Error {
+  constructor() { super('긴급 차단 중이라 키움 API 를 호출하지 않습니다. 서버를 재시작하면 풀립니다.'); this.status = 423; }
+}
+
+// au10002 접근토큰폐기. 앱 키는 그대로이고 이 토큰만 무효가 된다
+async function revokeToken(token, timeoutMs = 5000) {
+  const res = await fetch(`${BASE_URL}/oauth2/revoke`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json;charset=UTF-8', 'api-id': 'au10002', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ appkey: APP_KEY, secretkey: SECRET_KEY, token }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || (data.return_code !== undefined && Number(data.return_code) !== 0)) {
+    throw new Error(`토큰 폐기 실패 (HTTP ${res.status}): ${data.return_msg || JSON.stringify(data)}`);
+  }
+  return data.return_msg || '폐기됨';
+}
+
 function parseKiwoomDate(s) {
   // "20261226153000" -> Date
   if (!s || s.length < 14) return null;
@@ -61,6 +83,7 @@ function parseKiwoomDate(s) {
 }
 
 async function getToken(force = false) {
+  if (lockdown) throw new LockdownError();
   if (!force && tokenCache.token && Date.now() < tokenCache.expiresAt - 60_000) return tokenCache.token;
 
   const res = await fetch(`${BASE_URL}/oauth2/token`, {
@@ -815,6 +838,49 @@ try {
 const chatHits = [];
 let chatRunning = 0;
 
+// ---------- 긴급 차단 API ----------
+// GET: 상태, POST: 차단 실행 (OTP 또는 PIN 확인. 둘 다 설정 안 했으면 로그인만으로)
+async function handleLockdown(req, res) {
+  const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  const needCode = orders.authMode === 'otp' || orders.pinOk;
+  if (req.method === 'GET') return json(200, { locked: !!lockdown, ...(lockdown || {}), needCode, auth: orders.authMode === 'otp' ? (orders.pinOk ? 'otp_or_pin' : 'otp') : orders.pinOk ? 'pin' : 'none' });
+  if (req.method !== 'POST') return json(405, { error: '허용되지 않은 메서드입니다.' });
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return json(403, { error: '허용되지 않은 요청입니다.' });
+  if (!/^application\/json/.test(req.headers['content-type'] || '')) return json(415, { error: 'JSON 요청만 받습니다.' });
+  let raw = '';
+  for await (const chunk of req) { raw += chunk; if (raw.length > 1000) return json(413, { error: '요청이 너무 큽니다.' }); }
+  let body;
+  try { body = JSON.parse(raw || '{}'); } catch { return json(400, { error: '잘못된 요청입니다.' }); }
+  if (lockdown) return json(200, { locked: true, ...lockdown });
+  if (needCode) {
+    try { orders.checkAuth(body.code, { allowOtp: orders.authMode === 'otp', allowPin: orders.pinOk }); }
+    catch (e) { return json(e.status || 401, { error: e.message }); }
+  }
+
+  const ip = clientIp(req);
+  const token = tokenCache.token;
+  lockdown = { at: new Date().toISOString(), ip, revoked: false };
+  tokenCache = { token: null, expiresAt: 0 };
+  if (token) {
+    try { lockdown.revokeMsg = await revokeToken(token); lockdown.revoked = true; }
+    catch (e) { lockdown.revokeError = e.message; }
+  } else {
+    lockdown.revokeMsg = '발급된 토큰이 없었습니다.';
+  }
+  securityLog({ type: 'lockdown', ...lockdown });
+  console.warn(`[보안] 긴급 차단 실행 (${ip}) — 토큰 폐기: ${lockdown.revoked ? '성공' : lockdown.revokeError || lockdown.revokeMsg}`);
+  return json(200, { locked: true, ...lockdown });
+}
+
+function securityLog(entry) {
+  try {
+    const dir = process.env.DATA_DIR || path.join(__dirname, 'data');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'security.jsonl'), JSON.stringify(entry) + '\n');
+  } catch (e) { console.error('[오류] 보안 기록 저장 실패:', e.message); }
+}
+
 async function handleChat(req, res) {
   const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
   if (req.method === 'GET') return json(200, chatInfo);
@@ -864,6 +930,11 @@ const server = http.createServer(async (req, res) => {
   if (!checkAuth(req, res)) return;
   const url = new URL(req.url, `http://${req.headers.host}`);
 
+  if (url.pathname === '/api/lockdown') return handleLockdown(req, res);
+  if (lockdown && url.pathname.startsWith('/api/') && url.pathname !== '/api/order/status') {
+    res.writeHead(423, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ error: new LockdownError().message, lockdown: true }));
+  }
   if (url.pathname === '/api/chat') return handleChat(req, res);
   if (url.pathname === '/api/market') {
     const data = await getMarketStatus().catch((e) => ({ error: e.message }));
@@ -966,6 +1037,22 @@ const server = http.createServer(async (req, res) => {
 });
 
 // 기본은 127.0.0.1 바인딩 (이 PC 또는 같은 서버의 리버스 프록시만 접근)
+// 서버를 끌 때(systemctl stop/restart, Ctrl+C) 쓰던 토큰을 폐기해 유효한 토큰이 남지 않게 함
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const token = tokenCache.token;
+  if (token && !lockdown) {
+    try { await revokeToken(token, 3000); console.log(`[종료] ${signal}: 접근 토큰을 폐기했습니다.`); }
+    catch (e) { console.warn(`[종료] ${signal}: 토큰 폐기 실패 — ${e.message}`); }
+  }
+  server.close();
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
 server.listen(PORT, HOST, () => {
   console.log(`키움 포트폴리오 대시보드: http://${IS_LOOPBACK ? 'localhost' : HOST}:${PORT}  (${MODE === 'mock' ? '모의투자' : '실전투자'})${DASH_PASSWORD ? ' · 비밀번호 사용' : ''}`);
   console.log(chatInfo.enabled ? `챗봇: ${chatInfo.provider} · ${chatInfo.model}${chatInfo.webSearch ? ` · 웹 검색 ${chatInfo.webSearch}` : ' · 웹 검색 없음'}` : '챗봇: 꺼짐 (' + chatInfo.reason + ')');
