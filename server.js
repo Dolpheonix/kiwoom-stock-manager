@@ -6,6 +6,8 @@ const crypto = require('crypto');
 const { createProvider } = require('./llm');
 const { createWebSearch } = require('./websearch');
 const { ChatAgent } = require('./chat');
+const { OrderService, OrderError } = require('./order');
+const { MarketClock } = require('./market');
 const fs = require('fs');
 const path = require('path');
 
@@ -98,7 +100,9 @@ async function callTrPage(endpoint, apiId, body, contYn = 'N', nextKey = '') {
         tokenCache.token = null;
         continue;
       }
-      throw new Error(`${apiId} 조회 실패 (HTTP ${res.status}): ${data.return_msg || JSON.stringify(data)}`);
+      const err = new Error(`${apiId} 조회 실패 (HTTP ${res.status}): ${data.return_msg || JSON.stringify(data)}`);
+      err.returnCode = data.return_code; err.returnMsg = data.return_msg; err.httpStatus = res.status;
+      throw err;
     }
     return { data, contYn: res.headers.get('cont-yn') || 'N', nextKey: res.headers.get('next-key') || '' };
   }
@@ -142,8 +146,10 @@ async function getPortfolio() {
     const dep = await callTr('/api/dostk/acnt', 'kt00001', { qry_tp: '3' });
     deposit = {
       cash: num(dep.entr),             // 예수금
+      d1: num(dep.d1_entra),           // D+1 추정예수금
       d2: num(dep.d2_entra),           // D+2 추정예수금
-      orderable: num(dep.ord_alow_amt) // 주문가능금액
+      orderable: num(dep.ord_alow_amt), // 주문가능금액
+      withdrawable: num(dep.pymn_alow_amt), // 출금가능금액
     };
   } catch (e) {
     console.warn('[경고] 예수금 조회 실패:', e.message);
@@ -188,10 +194,32 @@ async function getUsPortfolio() {
     const usd = (dep.result_list || []).find((r) => r.crnc_code === 'USD') || {};
     deposit = {
       usd: num(usd.fc_entra),             // 외화예수금
-      usdOrderable: num(usd.fc_ord_alowa) // 외화주문가능금액
+      usdOrderable: num(usd.fc_ord_alowa), // 외화주문가능금액
+      usdWithdrawable: num(usd.fc_pymn_alowa), // 외화출금가능금액
     };
   } catch (e) {
     console.warn('[경고] 해외 예수금 조회 실패:', e.message);
+  }
+
+  // ust21160: 미국주식 예수금 상세 — 결제일(D0~D4)별 정산 예정과 원화 환산 인출가능금
+  let settlement = null;
+  try {
+    const r = await callTr('/api/us/acnt', 'ust21160', {});
+    settlement = {
+      sellFxRate: num(r.usd_exch_rate),          // 매도환율(USD)
+      krwOrderSet: num(r.krw_ord_set_amt),       // 해외원화주문설정금
+      days: [0, 1, 2, 3, 4].map((i) => ({
+        day: i,
+        date: String(r[`d${i}_setl_dt`] || '').trim(),  // 국내 결제일 YYYYMMDD
+        usdCash: num(r[`d${i}_usd_fx_entr`]),            // 그날 외화예수금(USD)
+        usdSettle: num(r[`d${i}_usd_exct_amt`]),         // 해외정산금(+ 들어옴 / - 나감)
+        usdBuy: num(r[`d${i}_usd_buy_excta`]),           // 매수정산금
+        usdSell: num(r[`d${i}_usd_sell_excta`]),         // 매도정산금
+        krwWithdrawable: num(r[`d${i}_won_conv_alow_ch`]), // 원화환산 추정 인출가능금
+      })).filter((x) => x.date),
+    };
+  } catch (e) {
+    console.warn('[경고] 미국 예수금 상세 조회 실패:', e.message);
   }
 
   const holdings = (bal.result_list || []).map((h) => ({
@@ -229,6 +257,7 @@ async function getUsPortfolio() {
       fxRate: holdings[0]?.fxRate || 0,
     },
     deposit,
+    settlement,
     holdings,
   };
 }
@@ -705,6 +734,67 @@ function checkAuth(req, res) {
 }
 setInterval(() => { const now = Date.now(); for (const [k, v] of failures) if (now - v.first > FAIL_WINDOW && !(v.blockedUntil > now)) failures.delete(k); }, 60_000).unref();
 
+// 챗봇/주문 확인용 계좌 조회 (15초 캐시)
+let pfCache = { at: 0, data: null };
+async function getPortfolioCached() {
+  if (pfCache.data && Date.now() - pfCache.at < 15_000) return pfCache.data;
+  const data = await getAll();
+  pfCache = { at: Date.now(), data };
+  return data;
+}
+
+// ---------- 장 운영 상태 ----------
+const marketClock = new MarketClock({ getChart });
+let marketCache = { at: 0, data: null };
+async function getMarketStatus() {
+  if (marketCache.data && Date.now() - marketCache.at < 30_000) return marketCache.data;
+  const data = await marketClock.status();
+  marketCache = { at: Date.now(), data };
+  return data;
+}
+
+// ---------- 주문 ----------
+const orders = new OrderService({ callTr, getQuote, getPortfolio: getPortfolioCached, findUsExchange, getMarketStatus, mode: MODE });
+if (orders.enabled && !DASH_PASSWORD) console.warn('[경고] 주문이 켜져 있는데 DASHBOARD_PASSWORD 가 없습니다. 서버에 올릴 때는 꼭 설정하세요.');
+const orderHits = [];
+
+async function handleOrder(req, res, url) {
+  const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  try {
+    if (req.method === 'GET') {
+      if (url.pathname === '/api/order/status') return json(200, orders.status());
+      if (url.pathname === '/api/order/today') return json(200, { items: orders.enabled ? orders.todayOrders() : [] });
+      return json(404, { error: '없는 주소입니다.' });
+    }
+    if (req.method !== 'POST') return json(405, { error: '허용되지 않은 메서드입니다.' });
+    // 다른 사이트가 브라우저를 통해 몰래 보내지 못하도록: 같은 출처의 JSON 요청만
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return json(403, { error: '허용되지 않은 요청입니다.' });
+    if (!/^application\/json/.test(req.headers['content-type'] || '')) return json(415, { error: 'JSON 요청만 받습니다.' });
+    const now = Date.now();
+    while (orderHits.length && now - orderHits[0] > 60_000) orderHits.shift();
+    if (orderHits.length >= 30) return json(429, { error: '요청이 너무 잦습니다. 잠시 후 다시 시도하세요.' });
+    orderHits.push(now);
+
+    let raw = '';
+    for await (const chunk of req) { raw += chunk; if (raw.length > 4000) return json(413, { error: '요청이 너무 큽니다.' }); }
+    let body;
+    try { body = JSON.parse(raw || '{}'); } catch { return json(400, { error: '잘못된 요청입니다.' }); }
+    const meta = { ip: clientIp(req) };
+    if (url.pathname === '/api/order/preview') return json(200, await orders.preview(body));
+    if (url.pathname === '/api/order/place') {
+      const r = await orders.place(body, meta);
+      pfCache = { at: 0, data: null }; // 잔고가 바뀌었을 수 있음
+      return json(200, r);
+    }
+    if (url.pathname === '/api/order/cancel') return json(200, await orders.cancel(body, meta));
+    return json(404, { error: '없는 주소입니다.' });
+  } catch (e) {
+    if (!(e instanceof OrderError)) console.error('[오류] 주문:', e.message);
+    return json(e.status || 500, { error: e.message });
+  }
+}
+
 // ---------- 챗봇 (DeepSeek / OpenAI) ----------
 // 키가 없으면 채팅 기능만 꺼지고 나머지는 그대로 동작한다.
 let chatAgent = null;
@@ -713,15 +803,7 @@ try {
   const provider = createProvider();
   if (provider) {
     const webSearch = createWebSearch();
-    // 질문마다 계좌를 다시 조회하지 않도록 15초 캐시
-    let pfCache = { at: 0, data: null };
-    const getPortfolioCached = async () => {
-      if (pfCache.data && Date.now() - pfCache.at < 15_000) return pfCache.data;
-      const data = await getAll();
-      pfCache = { at: Date.now(), data };
-      return data;
-    };
-    chatAgent = new ChatAgent({ provider, webSearch, getPortfolio: getPortfolioCached, searchStocks, getQuote, getChart, getRankingPage, getWatchlist });
+    chatAgent = new ChatAgent({ provider, webSearch, getPortfolio: getPortfolioCached, getMarketStatus, searchStocks, getQuote, getChart, getRankingPage, getWatchlist });
     chatInfo = { enabled: true, provider: provider.name, model: provider.model, webSearch: webSearch?.name || null };
   }
 } catch (e) {
@@ -783,6 +865,12 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (url.pathname === '/api/chat') return handleChat(req, res);
+  if (url.pathname === '/api/market') {
+    const data = await getMarketStatus().catch((e) => ({ error: e.message }));
+    res.writeHead(data.error ? 502 : 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify(data));
+  }
+  if (url.pathname.startsWith('/api/order/')) return handleOrder(req, res, url);
 
   if (url.pathname === '/api/portfolio') {
     try {
@@ -881,6 +969,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(`키움 포트폴리오 대시보드: http://${IS_LOOPBACK ? 'localhost' : HOST}:${PORT}  (${MODE === 'mock' ? '모의투자' : '실전투자'})${DASH_PASSWORD ? ' · 비밀번호 사용' : ''}`);
   console.log(chatInfo.enabled ? `챗봇: ${chatInfo.provider} · ${chatInfo.model}${chatInfo.webSearch ? ` · 웹 검색 ${chatInfo.webSearch}` : ' · 웹 검색 없음'}` : '챗봇: 꺼짐 (' + chatInfo.reason + ')');
+  console.log(orders.enabled ? `주문: 켜짐 (${orders.authMode === 'otp' ? 'OTP 인증' : 'PIN 인증'} · 1회 ${orders.maxKrw.toLocaleString()}원 · 하루 ${orders.dailyMaxKrw.toLocaleString()}원 한도, 기록 ${orders.logFile})` : '주문: 꺼짐');
   // 첫 검색이 느리지 않도록 종목 목록을 미리 받아 둠
   getMaster().then((items) => console.log(`종목 목록 ${items.length.toLocaleString()}개 준비됨`))
     .catch((e) => console.warn('[경고] 종목 목록 미리 받기 실패 (검색 시 다시 시도):', e.message));
