@@ -69,6 +69,22 @@ AWS EC2 서버에 올리는 방법은 [DEPLOY.md](DEPLOY.md)에 있습니다. �
 
 미국 시세 조회 TR은 초당 5회로 제한되어 있어서 종목을 하나씩 순서대로 조회하고, 결과를 20초 동안 캐시합니다.
 
+## AI 챗봇
+
+모든 화면 오른쪽 아래의 **AI** 버튼을 누르면 채팅 창이 열립니다. 계좌, 시세, 차트, 순위, 관심종목을 직접 조회해서 답합니다. 예: "내 포트폴리오 요약해줘", "이 종목 최근 추세 어때?", "오늘 코스닥 거래대금 상위 알려줘".
+
+- `.env`에 `DEEPSEEK_API_KEY` 또는 `OPENAI_API_KEY`를 넣으면 켜집니다. 둘 다 있으면 `CHAT_PROVIDER`로 고르고, 모델은 `CHAT_MODEL`로 바꿉니다(기본 `deepseek-chat`, `gpt-5-mini`).
+- `TAVILY_API_KEY` 또는 `BRAVE_API_KEY`를 넣으면 웹 검색(뉴스 등)도 씁니다. DeepSeek API에는 검색 기능이 없어서 별도 검색 API를 도구로 붙였습니다.
+- 질문할 때마다 계좌 요약(보유 종목, 금액, 손익, 예수금)과 지금 보는 화면(메뉴, 열어 둔 종목)이 함께 전송됩니다. 그래서 "이 종목"이라고만 해도 알아듣습니다. **계좌 정보가 DeepSeek/OpenAI 서버로 전송된다는 점**을 알고 쓰세요.
+- 챗봇은 조회만 할 수 있습니다. 주문 기능은 도구로 주지 않았습니다.
+- 한 질문에서 도구는 최대 8번, 질문은 1분에 15번, 동시에 2개까지로 제한했습니다. 대화 내용은 서버에 저장하지 않고 브라우저 탭(sessionStorage)에만 남습니다.
+
+구성:
+- `llm.js`: OpenAI Chat Completions 호환 공급자 클래스. `ChatProvider`를 바탕으로 `DeepSeekProvider`와 `OpenAIProvider`가 요청 옵션 차이만 바꿉니다. 외부 패키지 없이 스트리밍을 처리합니다.
+- `websearch.js`: 웹 검색 클래스 (`TavilySearch`, `BraveSearch`)
+- `chat.js`: 시스템 프롬프트, 조회 도구(`search_stock`, `get_quote`, `get_chart_summary`, `get_ranking`, `get_watchlist`, `web_search`), 도구 호출 루프
+- `server.js`의 `/api/chat`: 답변을 SSE로 흘려 보냅니다.
+
 ## 차트
 
 보유 종목 행을 누르면 그 아래에 캔들 차트가 열립니다. 기본은 일봉 6개월이고 주봉, 월봉, 5분봉으로 바꿀 수 있습니다.

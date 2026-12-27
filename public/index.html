@@ -121,6 +121,52 @@
   .pager button { background: var(--card); color: var(--text); border: 1px solid var(--line); padding: 5px 10px; min-width: 34px; font-size: 13px; }
   .pager button.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
   .pager .info { margin-left: 8px; }
+
+  /* ---------- AI 채팅 ---------- */
+  .chat-fab { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: 52px; height: 52px; border-radius: 50%; padding: 0;
+              font-size: 15px; font-weight: 700; box-shadow: 0 6px 20px rgba(0,0,0,.2); }
+  .chat { position: fixed; right: 20px; bottom: 84px; z-index: 40; width: 420px; height: min(640px, calc(100vh - 110px));
+          display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+          box-shadow: 0 12px 40px rgba(0,0,0,.22); overflow: hidden; }
+  .chat[hidden] { display: none; }
+  .chat-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .chat-head b { font-size: 15px; }
+  .chat-head small { color: var(--muted); font-size: 12px; margin-right: auto; }
+  .chat-head button { background: none; color: var(--muted); padding: 4px 8px; font-size: 13px; }
+  .chat-head button:hover { color: var(--text); }
+  .chat-log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 1.6; }
+  .msg { max-width: 92%; word-break: break-word; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: var(--bg); padding: 8px 12px; border-radius: 12px 12px 2px 12px; white-space: pre-wrap; }
+  .msg.bot { align-self: flex-start; }
+  .msg.bot .body > :first-child { margin-top: 0; } .msg.bot .body > :last-child { margin-bottom: 0; }
+  .msg.bot p, .msg.bot ul, .msg.bot ol, .msg.bot pre, .msg.bot .tbl { margin: 0 0 8px; }
+  .msg.bot ul, .msg.bot ol { padding-left: 20px; }
+  .msg.bot h4 { margin: 10px 0 4px; font-size: 14px; }
+  .msg.bot code { background: color-mix(in srgb, var(--line) 60%, transparent); padding: 1px 4px; border-radius: 4px; font-size: 13px; }
+  .msg.bot pre { background: var(--bg); padding: 8px; border-radius: 8px; overflow-x: auto; }
+  .msg.bot pre code { background: none; padding: 0; }
+  .msg.bot a { color: var(--down); }
+  .msg.bot .tbl { overflow-x: auto; }
+  .msg.bot table { font-size: 13px; width: auto; }
+  .msg.bot th, .msg.bot td { padding: 5px 8px; cursor: default; }
+  .msg.bot th { background: var(--bg); }
+  .msg .tool { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .msg .tool::before { content: '⋯ '; }
+  .msg .err { color: var(--up); font-size: 13px; }
+  .msg .cursor::after { content: '▍'; animation: blink 1s steps(1) infinite; color: var(--muted); }
+  @keyframes blink { 50% { opacity: 0; } }
+  .chat-empty { color: var(--muted); font-size: 13px; text-align: center; margin: auto 0; }
+  .chat-empty .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 12px; }
+  .chat-empty .chips button { background: var(--bg); color: var(--text); border: 1px solid var(--line); font-size: 13px; padding: 6px 10px; }
+  .chat-form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); align-items: flex-end; }
+  .chat-form textarea { flex: 1; resize: none; max-height: 120px; font: inherit; font-size: 14px; padding: 9px 10px; border-radius: 10px;
+                        border: 1px solid var(--line); background: var(--bg); color: var(--text); outline: none; overflow-y: hidden; }
+  .chat-form textarea:focus { border-color: var(--muted); }
+  .chat-note { font-size: 11px; color: var(--muted); text-align: center; padding: 0 10px 8px; }
+  @media (max-width: 760px) {
+    .chat { right: 0; left: 0; bottom: 0; width: auto; height: 85vh; border-radius: 14px 14px 0 0; }
+    .chat-fab { right: 14px; bottom: 14px; }
+  }
 </style>
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
@@ -190,6 +236,21 @@
     </section>
   </main>
 </div>
+
+<button class="chat-fab" id="chat-fab" title="AI에게 질문">AI</button>
+<section class="chat" id="chat" hidden>
+  <div class="chat-head">
+    <b>AI 도우미</b><small id="chat-model"></small>
+    <button id="chat-new" title="대화 지우기">새 대화</button>
+    <button id="chat-close" title="닫기">✕</button>
+  </div>
+  <div class="chat-log" id="chat-log"></div>
+  <form class="chat-form" id="chat-form">
+    <textarea id="chat-input" rows="1" placeholder="질문 입력 (Enter 전송 · Shift+Enter 줄바꿈)"></textarea>
+    <button id="chat-send" type="submit">전송</button>
+  </form>
+  <div class="chat-note">AI 답변은 참고용이며 투자 권유가 아닙니다. 조회만 할 수 있고 주문은 하지 않습니다.</div>
+</section>
 
 <script>
 const won = (n) => Math.round(n).toLocaleString('ko-KR');
@@ -850,6 +911,168 @@ document.getElementById('auto').addEventListener('change', (e) => {
   clearInterval(timer);
   const sec = Number(e.target.value);
   if (sec) timer = setInterval(load, sec * 1000);
+});
+
+// ---------- AI 채팅 ----------
+const chatEl = document.getElementById('chat');
+const chatLog = document.getElementById('chat-log');
+const chatInput = document.getElementById('chat-input');
+const chatSendBtn = document.getElementById('chat-send');
+let chatInfo = null;     // /api/chat 상태 (공급자, 모델, 웹 검색 여부)
+let chatMsgs = [];       // [{ role, content }]
+let chatAbort = null;    // 답변 받는 중이면 AbortController
+try { chatMsgs = JSON.parse(sessionStorage.getItem('chatMsgs') || '[]'); } catch { chatMsgs = []; }
+const saveChat = () => { try { sessionStorage.setItem('chatMsgs', JSON.stringify(chatMsgs.slice(-30))); } catch {} };
+
+// 지금 보는 화면 → 챗봇이 "이 종목"을 알아듣도록
+function chatContext() {
+  const c = { view: curView };
+  if (curView === 'search' && detailItem) c.stock = { market: detailItem.market, code: detailItem.code, name: detailItem.name };
+  else if (openChart && openChart.table === curView) {
+    const market = openChart.table === 'us' ? 'us' : openChart.table === 'dom' ? 'dom' : TABLES[openChart.table]?.market || 'dom';
+    c.stock = { market, code: openChart.code, name: heldOf(market, openChart.code)?.name || '' };
+  }
+  if (curView === 'rank') { c.rankTab = rankTab; c.rankBy = rankBy; }
+  if (curView === 'watch' && watchTab) c.watchGroup = document.querySelector('#watch-tabs button.on')?.firstChild?.textContent || '';
+  return c;
+}
+
+// 아주 작은 마크다운 렌더러: 먼저 HTML 을 이스케이프하고 허용한 서식만 다시 만든다
+function md(src) {
+  const inline = (t) => t
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+  const lines = esc(src).split('\n');
+  let html = '', i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) {
+      const buf = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+      i++; html += `<pre><code>${buf.join('\n')}</code></pre>`; continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] || '')) {
+      const cells = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((x) => inline(x.trim()));
+      let t = `<div class="tbl"><table><thead><tr>${cells(l).map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>`;
+      i += 2;
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) t += `<tr>${cells(lines[i++]).map((c) => `<td>${c}</td>`).join('')}</tr>`;
+      html += t + '</tbody></table></div>'; continue;
+    }
+    if (/^#{1,6}\s/.test(l)) { html += `<h4>${inline(l.replace(/^#+\s/, ''))}</h4>`; i++; continue; }
+    if (/^\s*[-*]\s/.test(l) || /^\s*\d+\.\s/.test(l)) {
+      const ol = /^\s*\d+\.\s/.test(l), re = ol ? /^\s*\d+\.\s/ : /^\s*[-*]\s/;
+      let t = ol ? '<ol>' : '<ul>';
+      while (i < lines.length && re.test(lines[i])) t += `<li>${inline(lines[i++].replace(re, ''))}</li>`;
+      html += t + (ol ? '</ol>' : '</ul>'); continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    const buf = [];
+    while (i < lines.length && lines[i].trim() && !/^(```|#{1,6}\s|\s*[-*]\s|\s*\d+\.\s|\s*\|)/.test(lines[i])) buf.push(inline(lines[i++]));
+    if (buf.length) html += `<p>${buf.join('<br>')}</p>`; else { html += `<p>${inline(l)}</p>`; i++; }
+  }
+  return html;
+}
+
+function renderChat() {
+  if (!chatMsgs.length) {
+    const chips = ['내 포트폴리오 요약해줘', '이 종목 최근 추세 어때?', '오늘 코스닥 거래대금 상위 알려줘', '수익률 제일 나쁜 종목은?'];
+    if (chatInfo?.webSearch) chips.push('보유 종목 관련 최근 뉴스 찾아줘');
+    chatLog.innerHTML = chatInfo && !chatInfo.enabled
+      ? `<div class="chat-empty">${esc(chatInfo.reason || '채팅이 꺼져 있습니다.')}</div>`
+      : `<div class="chat-empty">계좌, 시세, 차트, 순위를 보고 답해 드립니다.<div class="chips">${chips.map((c) => `<button type="button">${esc(c)}</button>`).join('')}</div></div>`;
+    chatLog.querySelectorAll('.chips button').forEach((b) => b.addEventListener('click', () => sendChat(b.textContent)));
+    return;
+  }
+  chatLog.innerHTML = chatMsgs.map((m) => m.role === 'user'
+    ? `<div class="msg user">${esc(m.content)}</div>`
+    : `<div class="msg bot"><div class="body">${md(m.content)}</div></div>`).join('');
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+async function sendChat(text) {
+  text = (text || '').trim();
+  if (!text || chatAbort) return;
+  chatMsgs.push({ role: 'user', content: text });
+  chatInput.value = ''; autoGrow();
+  renderChat();
+
+  // 답변 말풍선: 도구 사용 표시 + 본문
+  const bubble = document.createElement('div');
+  bubble.className = 'msg bot';
+  bubble.innerHTML = '<div class="tools"></div><div class="body cursor"></div>';
+  chatLog.appendChild(bubble);
+  const toolsEl = bubble.querySelector('.tools'), bodyEl = bubble.querySelector('.body');
+  let answer = '', raf = 0;
+  const paint = () => { raf = 0; bodyEl.innerHTML = md(answer); const near = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80; if (near) chatLog.scrollTop = chatLog.scrollHeight; };
+
+  chatAbort = new AbortController();
+  chatSendBtn.textContent = '중지';
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: chatMsgs, context: chatContext() }),
+      signal: chatAbort.signal,
+    });
+    if (!res.ok || !res.body) { const j = await res.json().catch(() => ({})); throw new Error(j.error || res.statusText); }
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k;
+      while ((k = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 2);
+        if (!line.startsWith('data: ')) continue;
+        const ev = JSON.parse(line.slice(6));
+        if (ev.type === 'text') { answer += ev.delta; if (!raf) raf = requestAnimationFrame(paint); }
+        else if (ev.type === 'tool') { toolsEl.insertAdjacentHTML('beforeend', `<div class="tool">${esc(ev.label)}</div>`); chatLog.scrollTop = chatLog.scrollHeight; }
+        else if (ev.type === 'error') throw new Error(ev.message);
+      }
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') {
+      bodyEl.insertAdjacentHTML('afterend', `<div class="err">${esc('오류: ' + e.message)}</div>`);
+    }
+  } finally {
+    if (raf) cancelAnimationFrame(raf);
+    paint();
+    bodyEl.classList.remove('cursor');
+    if (answer.trim()) { chatMsgs.push({ role: 'assistant', content: answer }); }
+    else if (!bubble.querySelector('.err')) bodyEl.innerHTML = '<span class="code">(답변 없음)</span>';
+    saveChat();
+    chatAbort = null;
+    chatSendBtn.textContent = '전송';
+  }
+}
+
+function autoGrow() {
+  chatInput.style.height = 'auto';
+  chatInput.style.height = Math.min(120, chatInput.scrollHeight) + 'px';
+  chatInput.style.overflowY = chatInput.scrollHeight > 120 ? 'auto' : 'hidden';
+}
+async function openChatPanel() {
+  chatEl.hidden = false;
+  if (!chatInfo) {
+    try { chatInfo = await getJson('/api/chat'); } catch (e) { chatInfo = { enabled: false, reason: e.message }; }
+    document.getElementById('chat-model').textContent = chatInfo.enabled
+      ? `${chatInfo.provider} · ${chatInfo.model}${chatInfo.webSearch ? ' · 웹 검색' : ''}` : '';
+  }
+  renderChat();
+  chatInput.disabled = chatSendBtn.disabled = !chatInfo.enabled;
+  if (chatInfo.enabled) chatInput.focus();
+}
+document.getElementById('chat-fab').addEventListener('click', () => (chatEl.hidden ? openChatPanel() : (chatEl.hidden = true)));
+document.getElementById('chat-close').addEventListener('click', () => { chatEl.hidden = true; });
+document.getElementById('chat-new').addEventListener('click', () => { chatAbort?.abort(); chatMsgs = []; saveChat(); renderChat(); });
+document.getElementById('chat-form').addEventListener('submit', (e) => { e.preventDefault(); if (chatAbort) chatAbort.abort(); else sendChat(chatInput.value); });
+chatInput.addEventListener('input', autoGrow);
+chatInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!chatAbort) sendChat(chatInput.value); }
+  if (e.key === 'Escape') chatEl.hidden = true;
 });
 
 showView();
