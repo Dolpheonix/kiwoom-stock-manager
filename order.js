@@ -7,7 +7,8 @@
 //  - 1회 한도(ORDER_MAX_KRW), 하루 누적 한도(ORDER_DAILY_MAX_KRW). 미국 주문은 환율로 원화 환산해 계산
 //  - 2단계: preview(검증·금액 계산, 60초짜리 1회용 토큰 발급) → place(토큰 + OTP/PIN 으로 실행)
 //  - 모든 주문/취소 시도를 DATA_DIR/orders.jsonl 에 기록
-//  - 취소는 이 앱에서 낸 오늘 주문만 가능
+//  - 취소·정정은 이 앱에서 낸 오늘 주문만 가능. 정정은 주문과 같은 인증(OTP)과 한도 검사를 거침
+//  - 체결 상태는 키움 미체결·체결 조회(ka10075/ka10076, ust21510)로 확인
 //  - 챗봇에는 주문 기능을 주지 않는다 (chat.js 참고)
 
 const fs = require('fs');
@@ -155,17 +156,19 @@ class OrderService {
   async cancel({ ordNo, code, pin }, meta = {}) {
     this.assertEnabled();
     this.checkAuth(code ?? pin, { allowPin: this.pinOk, allowOtp: this.authMode === 'otp' }); // 취소는 둘 중 아무거나
-    const target = this.todayOrders().find((x) => x.ordNo === String(ordNo || ''));
+    const target = this.findToday(ordNo);
     if (!target) throw new OrderError('이 앱에서 오늘 낸 주문만 취소할 수 있습니다.');
     if (target.cancelled) throw new OrderError('이미 취소한 주문입니다.');
+    const cur = target.currentOrdNo; // 정정했다면 최신 주문번호
 
     const req = target.market === 'us'
-      ? { endpoint: '/api/us/ordr', apiId: 'ust20003', body: { orig_ord_no: target.ordNo, stex_tp: target.exchange, stk_cd: target.code } }
-      : { endpoint: '/api/dostk/ordr', apiId: 'kt10003', body: { dmst_stex_tp: 'KRX', orig_ord_no: target.ordNo, stk_cd: target.code, cncl_qty: '0' } }; // 0 = 잔량 전부
-    const entry = { ts: new Date().toISOString(), type: 'cancel', mode: this.mode, ip: meta.ip, origOrdNo: target.ordNo, market: target.market, code: target.code };
+      ? { endpoint: '/api/us/ordr', apiId: 'ust20003', body: { orig_ord_no: cur, stex_tp: target.exchange, stk_cd: target.code } }
+      : { endpoint: '/api/dostk/ordr', apiId: 'kt10003', body: { dmst_stex_tp: 'KRX', orig_ord_no: cur, stk_cd: target.code, cncl_qty: '0' } }; // 0 = 잔량 전부
+    const entry = { ts: new Date().toISOString(), type: 'cancel', mode: this.mode, ip: meta.ip, origOrdNo: cur, rootOrdNo: target.ordNo, market: target.market, code: target.code };
     try {
       const r = await this.d.callTr(req.endpoint, req.apiId, req.body);
       this.log({ ...entry, ok: true, ordNo: String(r.ord_no || '').trim(), msg: r.return_msg });
+      this.statusCache = null;
       return { ok: true, message: r.return_msg || '취소 주문이 접수되었습니다.' };
     } catch (e) {
       const msg = cleanErr(e.message);
@@ -174,17 +177,122 @@ class OrderService {
     }
   }
 
-  // 오늘(한국 시간) 이 앱에서 낸 주문 목록
-  todayOrders() {
+  todayRows() {
     const today = kstDate(new Date());
-    const rows = this.readLog().filter((x) => kstDate(new Date(x.ts)) === today && x.mode === this.mode);
-    const cancelled = new Set(rows.filter((x) => x.type === 'cancel' && x.ok).map((x) => x.origOrdNo));
-    return rows.filter((x) => x.type === 'order').map((x) => ({ ...x, ip: undefined, cancelled: cancelled.has(x.ordNo) })).reverse();
+    return this.readLog().filter((x) => kstDate(new Date(x.ts)) === today && x.mode === this.mode);
   }
 
-  // 하루 누적 사용액: 오늘 접수된 주문(매수+매도)의 예상 금액 합. 취소해도 되돌리지 않음(보수적으로)
+  // 오늘(한국 시간) 이 앱에서 낸 주문 목록 (최신순). 정정했다면 currentOrdNo·price 가 바뀐 값
+  todayOrders() {
+    const rows = this.todayRows();
+    const cancelled = new Set(rows.filter((x) => x.type === 'cancel' && x.ok).map((x) => x.origOrdNo));
+    const modifies = rows.filter((x) => x.type === 'modify' && x.ok);
+    return rows.filter((x) => x.type === 'order').map((x) => {
+      let cur = x.ordNo, price = x.price, modified = 0;
+      const chain = [cur];
+      for (let m; x.ok && (m = modifies.find((y) => y.origOrdNo === cur));) { cur = m.ordNo; price = m.price; modified++; chain.push(cur); }
+      return { ...x, ip: undefined, currentOrdNo: cur, price, modified, chain, cancelled: chain.some((n) => cancelled.has(n)) };
+    }).reverse();
+  }
+
+  findToday(ordNo) {
+    const id = String(ordNo || '');
+    return id ? this.todayOrders().find((x) => x.ordNo === id || x.chain.includes(id)) : null;
+  }
+
+  // 하루 누적 사용액: 오늘 접수된 주문(매수+매도)의 예상 금액 + 정정으로 늘어난 금액. 취소해도 되돌리지 않음(보수적으로)
   usedTodayKrw() {
-    return this.todayOrders().filter((x) => x.ok).reduce((a, x) => a + (x.amountKrw || 0), 0);
+    const rows = this.todayRows().filter((x) => x.ok);
+    return rows.reduce((a, x) => a + (x.type === 'order' ? x.amountKrw || 0 : x.type === 'modify' ? x.amountKrwDelta || 0 : 0), 0);
+  }
+
+  // ---------- 정정 (지정가 주문의 가격, 남은 수량 전부) ----------
+  async modify({ ordNo, price, code, pin }, meta = {}) {
+    this.assertEnabled();
+    const target = this.findToday(ordNo);
+    if (!target || !target.ok) throw new OrderError('이 앱에서 오늘 낸 주문만 정정할 수 있습니다.');
+    if (target.cancelled) throw new OrderError('취소한 주문은 정정할 수 없습니다.');
+    if (target.priceType !== 'limit') throw new OrderError('지정가 주문만 정정할 수 있습니다.');
+    const v = this.validate({ market: target.market, side: target.side, priceType: 'limit', code: target.code, qty: 1, price });
+    if (v.price === target.price) throw new OrderError('지금 주문 가격과 같습니다.');
+
+    // 남은 수량: 키움 체결 조회로 확인 (조회 실패 시 원래 수량으로 보수적으로 계산)
+    const st = (await this.todayWithStatus({ fresh: true })).orders.find((x) => x.ordNo === target.ordNo)?.status;
+    if (st && st.remainQty === 0) throw new OrderError(st.filledQty > 0 ? '이미 모두 체결된 주문입니다.' : '남은 수량이 없는 주문입니다.');
+    const remain = st?.remainQty || target.qty;
+
+    // 한도: 정정 후 남은 수량의 금액이 1회 한도 안이어야 하고, 늘어난 금액만큼 하루 한도를 씀
+    const fx = target.amount ? target.amountKrw / target.amount : 1;
+    const newKrw = Math.round(v.price * remain * fx);
+    const deltaKrw = Math.max(0, Math.round((v.price - target.price) * remain * fx));
+    if (newKrw > this.maxKrw) throw new OrderError(`1회 주문 한도(${won(this.maxKrw)}원)를 넘습니다. 정정 후 ${won(newKrw)}원`);
+    if (this.usedTodayKrw() + deltaKrw > this.dailyMaxKrw) throw new OrderError(`오늘 주문 한도(${won(this.dailyMaxKrw)}원)를 넘습니다.`);
+
+    this.checkAuth(code ?? pin, { allowPin: this.authMode === 'pin' }); // 주문과 같은 인증
+    const cur = target.currentOrdNo;
+    const req = target.market === 'us'
+      ? { endpoint: '/api/us/ordr', apiId: 'ust20002', body: { orig_ord_no: cur, stex_tp: target.exchange, stk_cd: target.code, mdfy_uv: String(v.price), stop_pric: '' } }
+      : { endpoint: '/api/dostk/ordr', apiId: 'kt10002', body: { dmst_stex_tp: 'KRX', orig_ord_no: cur, stk_cd: target.code, mdfy_qty: '0', mdfy_uv: String(v.price), mdfy_cond_uv: '' } }; // 0 = 잔량 전부
+    const entry = { ts: new Date().toISOString(), type: 'modify', mode: this.mode, ip: meta.ip, origOrdNo: cur, rootOrdNo: target.ordNo,
+      market: target.market, code: target.code, side: target.side, qty: remain, price: v.price, prevPrice: target.price, amountKrwDelta: deltaKrw };
+    try {
+      const r = await this.d.callTr(req.endpoint, req.apiId, req.body);
+      const newNo = String(r.ord_no || '').trim();
+      this.log({ ...entry, ok: true, ordNo: newNo, msg: r.return_msg });
+      this.statusCache = null;
+      return { ok: true, ordNo: newNo, message: r.return_msg || '정정 주문이 접수되었습니다.' };
+    } catch (e) {
+      const msg = cleanErr(e.message);
+      this.log({ ...entry, ok: false, error: msg, reason: classifyOrderError(e.returnMsg || msg) });
+      throw new OrderError(classifyOrderError(e.returnMsg || msg) === 'market_closed' ? `장 운영 시간이 아니어서 정정이 거절됐습니다.\n(키움 응답: ${msg})` : msg, 502);
+    }
+  }
+
+  // ---------- 체결 상태 ----------
+  // 키움 미체결·체결 조회로 오늘 주문의 상태를 붙이고, 이 앱 밖(영웅문 등)에서 낸 주문은 others 로 따로 돌려줌
+  async todayWithStatus({ fresh = false } = {}) {
+    const orders = this.todayOrders();
+    if (fresh || !this.statusCache || Date.now() - this.statusCache.at > 10_000) {
+      this.statusCache = { at: Date.now(), broker: await this.brokerToday() };
+    }
+    const { dom, us, errors } = this.statusCache.broker;
+    const appNos = new Set();
+    for (const x of this.todayRows()) for (const n of [x.ordNo, x.origOrdNo]) if (n) appNos.add(normNo(n));
+    const withStatus = orders.map((o) => {
+      const info = (o.market === 'us' ? us : dom).get(normNo(o.currentOrdNo));
+      return { ...o, status: info ? statusOf(info, o.cancelled) : null };
+    });
+    const others = [...dom.values(), ...us.values()].filter((x) => !appNos.has(normNo(x.ordNo))).map((x) => ({ ...x, status: statusOf(x) }));
+    return { orders: withStatus, others, errors };
+  }
+
+  async brokerToday() {
+    const dom = new Map(), us = new Map(), errors = {};
+    const call = (endpoint, apiId, body, opt) => this.d.callTr(endpoint, apiId, body, opt);
+    const [oso, cntr, usr] = await Promise.allSettled([
+      call('/api/dostk/acnt', 'ka10075', { all_stk_tp: '0', trde_tp: '0', stk_cd: '', stex_tp: '0' }, { listKey: 'oso' }),
+      call('/api/dostk/acnt', 'ka10076', { stk_cd: '', qry_tp: '0', sell_tp: '0', ord_no: '', stex_tp: '0' }, { listKey: 'cntr' }),
+      call('/api/us/acnt', 'ust21510', { slby_tp: '0', stex_tp: '', stk_cd: '' }),
+    ]);
+    // 체결 내역 먼저, 미체결 내역이 같은 주문을 더 최신 값으로 덮어씀
+    if (cntr.status === 'fulfilled') for (const r of cntr.value.cntr || []) {
+      const ordQty = n(r.ord_qty), remain = n(r.oso_qty);
+      dom.set(normNo(r.ord_no), { market: 'dom', ordNo: String(r.ord_no).trim(), code: String(r.stk_cd || '').replace(/^A/, ''), name: (r.stk_nm || '').trim(),
+        side: /매도/.test(r.io_tp_nm) ? 'sell' : 'buy', kind: (r.io_tp_nm || '').replace(/^[+-]/, ''), priceType: (r.trde_tp || '').trim(),
+        ordQty, filledQty: n(r.cntr_qty), remainQty: remain, orderPrice: n(r.ord_pric), fillPrice: n(r.cntr_pric), stateText: (r.ord_stt || '').trim(), time: hms(r.ord_tm) });
+    } else errors.domFills = cntr.reason?.message;
+    if (oso.status === 'fulfilled') for (const r of oso.value.oso || []) {
+      const ordQty = n(r.ord_qty), remain = n(r.oso_qty), filled = Math.max(0, ordQty - remain);
+      dom.set(normNo(r.ord_no), { market: 'dom', ordNo: String(r.ord_no).trim(), code: String(r.stk_cd || '').replace(/^A/, ''), name: (r.stk_nm || '').trim(),
+        side: /매도/.test(r.io_tp_nm) ? 'sell' : 'buy', kind: (r.io_tp_nm || '').replace(/^[+-]/, ''), priceType: (r.trde_tp || '').trim(),
+        ordQty, filledQty: filled, remainQty: remain, orderPrice: n(r.ord_pric), fillPrice: filled ? n(r.cntr_tot_amt) / filled : 0, stateText: (r.ord_stt || '').trim(), time: hms(r.tm) });
+    } else errors.domOpen = oso.reason?.message;
+    if (usr.status === 'fulfilled') for (const r of usr.value.result_list || usr.value.result_lsit || []) { // 문서 예시에 'result_lsit' 오타가 있어 둘 다 받음
+      us.set(normNo(r.ord_no), { market: 'us', ordNo: String(r.ord_no).trim(), code: String(r.stk_cd || '').trim(), name: (r.frgn_stk_nm || '').trim(),
+        side: String(r.slby_tp) === '1' ? 'sell' : 'buy', kind: (r.slby_tp_nm || '').trim(), priceType: (r.frgn_trde_nm || '').trim(),
+        ordQty: n(r.ord_qty), filledQty: n(r.cntr_qty), remainQty: n(r.ord_remnq), orderPrice: n(r.ord_uv), fillPrice: n(r.cntr_uv), stateText: (r.ord_stat || '').trim(), time: String(r.ord_time || '').trim() });
+    } else errors.us = usr.reason?.message;
+    return { dom, us, errors };
   }
 
   // ---------- 내부 ----------
@@ -274,7 +382,23 @@ class OrderService {
 
 // 'kt10000 조회 실패 (HTTP 200): [2000](...) 메시지' → '[2000](...) 메시지'
 const cleanErr = (m) => String(m || '').replace(/^\w+ 조회 실패 \(HTTP \d+\):\s*/, '');
-const won = (n) => Math.round(n).toLocaleString('ko-KR');
+const won = (v) => Math.round(v).toLocaleString('ko-KR');
+// 키움 숫자 문자열: '000000000005', '+74100', '1,507.70' → 절댓값
+const n = (v) => { const x = Number(String(v ?? '').replace(/[,+\s]/g, '')); return Number.isFinite(x) ? Math.abs(x) : 0; };
+const normNo = (v) => String(v ?? '').trim().replace(/^0+(?=\d)/, '');
+const hms = (v) => { const t = String(v || '').replace(/\D/g, ''); return t.length >= 6 ? `${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}` : ''; };
+
+// 체결 상태 라벨
+function statusOf(x, cancelledByApp = false) {
+  let label;
+  if (/거부|거절/.test(x.stateText)) label = '거부';
+  else if (x.remainQty === 0 && x.filledQty > 0 && x.filledQty >= x.ordQty) label = '체결';
+  else if (x.remainQty === 0 && x.filledQty > 0) label = '일부 체결 후 취소';
+  else if (x.remainQty === 0 || /취소/.test(x.stateText) || cancelledByApp && x.remainQty === 0) label = '취소';
+  else if (x.filledQty > 0) label = '일부 체결';
+  else label = '미체결';
+  return { label, ordQty: x.ordQty, filledQty: x.filledQty, remainQty: x.remainQty, fillPrice: x.fillPrice, orderPrice: x.orderPrice, stateText: x.stateText };
+}
 const kstDate = (d) => new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
 const pickOrder = (o) => ({
   market: o.market, side: o.side, priceType: o.priceType, code: o.code, name: o.name, exchange: o.exchange,

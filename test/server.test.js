@@ -85,7 +85,7 @@ test('서버 통합', async (t) => {
     assert.equal(r.status, 415);
   });
 
-  await t.test('주문: preview → OTP 로 place → 취소', async () => {
+  await t.test('주문: preview → OTP 로 place → 체결 상태 → 정정 → 취소', async () => {
     const st = await (await s.get('/api/order/status')).json();
     assert.equal(st.enabled, true);
     assert.equal(st.auth, 'otp');
@@ -99,15 +99,29 @@ test('서버 통합', async (t) => {
     const placed = await (await s.post('/api/order/place', { token: pv.token, code: T.totp(OTP) })).json();
     assert.equal(placed.ok, true);
 
-    const today = await (await s.get('/api/order/today')).json();
+    // 체결 상태: 가짜 키움 미체결 조회에 잡힘
+    const today = await (await s.get('/api/order/today?fresh=1')).json();
     assert.equal(today.items[0].ordNo, placed.ordNo);
+    assert.equal(today.items[0].status.label, '미체결');
+    assert.equal(today.items[0].status.remainQty, 2);
+    assert.deepEqual(today.others, []);
+
+    // 정정 (OTP) → 새 주문번호
+    await new Promise((r) => setTimeout(r, 0));
+    const md = await s.post('/api/order/modify', { ordNo: placed.ordNo, price: 98000, code: T.totp(OTP, Date.now() + 30_000) });
+    const mj = await md.json();
+    assert.equal(md.status, 200, mj.error);
+    const after = await (await s.get('/api/order/today?fresh=1')).json();
+    assert.deepEqual([after.items[0].currentOrdNo, after.items[0].price, after.items[0].status.label], [mj.ordNo, 98000, '미체결']);
+
     const c = await s.post('/api/order/cancel', { ordNo: placed.ordNo, code: PIN });
     assert.equal(c.status, 200);
 
     const sent = s.kiwoomCalls().filter((x) => /ordr/.test(x.path));
     assert.deepEqual(sent.map((x) => [x.apiId, x.body]), [
       ['kt10000', { dmst_stex_tp: 'KRX', stk_cd: '005930', ord_qty: '2', ord_uv: '99000', trde_tp: '0', cond_uv: '' }],
-      ['kt10003', { dmst_stex_tp: 'KRX', orig_ord_no: placed.ordNo, stk_cd: '005930', cncl_qty: '0' }],
+      ['kt10002', { dmst_stex_tp: 'KRX', orig_ord_no: placed.ordNo, stk_cd: '005930', mdfy_qty: '0', mdfy_uv: '98000', mdfy_cond_uv: '' }],
+      ['kt10003', { dmst_stex_tp: 'KRX', orig_ord_no: mj.ordNo, stk_cd: '005930', cncl_qty: '0' }],
     ]);
     assert.ok(fs.readFileSync(path.join(s.dir, 'orders.jsonl'), 'utf8').includes('"ip":"127.0.0.1"'));
   });

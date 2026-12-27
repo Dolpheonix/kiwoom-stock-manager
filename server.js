@@ -786,7 +786,11 @@ async function handleOrder(req, res, url) {
   try {
     if (req.method === 'GET') {
       if (url.pathname === '/api/order/status') return json(200, orders.status());
-      if (url.pathname === '/api/order/today') return json(200, { items: orders.enabled ? orders.todayOrders() : [] });
+      if (url.pathname === '/api/order/today') {
+        if (!orders.enabled) return json(200, { items: [], others: [] });
+        const r = await orders.todayWithStatus({ fresh: url.searchParams.get('fresh') === '1' });
+        return json(200, { items: r.orders, others: r.others, errors: r.errors });
+      }
       return json(404, { error: '없는 주소입니다.' });
     }
     if (req.method !== 'POST') return json(405, { error: '허용되지 않은 메서드입니다.' });
@@ -811,6 +815,11 @@ async function handleOrder(req, res, url) {
       return json(200, r);
     }
     if (url.pathname === '/api/order/cancel') return json(200, await orders.cancel(body, meta));
+    if (url.pathname === '/api/order/modify') {
+      const r = await orders.modify(body, meta);
+      pfCache = { at: 0, data: null };
+      return json(200, r);
+    }
     return json(404, { error: '없는 주소입니다.' });
   } catch (e) {
     if (!(e instanceof OrderError)) console.error('[오류] 주문:', e.message);
