@@ -30,14 +30,14 @@ class ChatAgent {
       }))),
 
       fn('get_quote', '종목의 현재가, 등락률, 시가/고가/저가, 거래량, 시가총액(미국은 52주 최고/최저 포함)을 조회한다.', marketCode, ['market', 'code'],
-        async ({ market, code }) => this.d.getQuote(market === 'us' ? 'us' : 'dom', normCode(code))),
+        async ({ market, code }) => this.d.getQuote(market === 'us' ? 'us' : 'dom', normCode(code, market))),
 
       fn('get_chart_summary', '종목의 기간별 수익률, 이동평균(5/20/60/120), RSI, 변동성, 고점 대비 하락률, 거래량 추이를 요약해서 돌려준다. 추세/기술적 질문에 사용.', {
         ...marketCode,
         period: { type: 'string', enum: ['D', 'W', 'M'], description: 'D = 일봉(기본), W = 주봉, M = 월봉' },
       }, ['market', 'code'], async ({ market, code, period }) => {
         const p = ['D', 'W', 'M'].includes(period) ? period : 'D';
-        const res = await this.d.getChart(market === 'us' ? 'us' : 'dom', normCode(code), p);
+        const res = await this.d.getChart(market === 'us' ? 'us' : 'dom', normCode(code, market), p);
         return summarizeBars(res.bars || [], p, res.currency);
       }),
 
@@ -152,9 +152,11 @@ class ChatAgent {
 function fn(name, description, properties, required, run) {
   return { spec: { type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } }, run };
 }
-const normCode = (c) => {
-  const s = String(c || '').trim().toUpperCase().replace(/^A(?=\d{6}$)/, '');
-  if (!/^[A-Z0-9._]{1,12}$/.test(s)) throw new Error('종목코드 형식이 올바르지 않습니다.');
+// 미국 코드는 대소문자를 구분하므로(예: BRKb) 그대로 넘기고, 서버가 실제 코드를 찾는다
+const normCode = (c, market) => {
+  const t = String(c || '').trim();
+  const s = market === 'us' ? t : t.toUpperCase().replace(/^A(?=\d{6}$)/, '');
+  if (!/^[A-Za-z0-9._]{1,12}$/.test(s)) throw new Error('종목코드 형식이 올바르지 않습니다.');
   return s;
 };
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] != null).map((k) => [k, o[k]]));

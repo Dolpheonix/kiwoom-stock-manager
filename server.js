@@ -357,6 +357,18 @@ async function getDomesticChart(code, period) {
 // 미국 종목의 거래소(ND/NY/NA) 캐시. 잔고 응답에는 "미국"만 나오므로 별도로 찾아야 함
 const usExchangeCache = new Map();
 
+// 키움 미국 종목코드는 대소문자를 구분한다 (예: 버크셔 해서웨이 B = "BRKb").
+// 입력이 BRKB, brkb, BRK.B 처럼 와도 종목 목록에서 실제 코드를 찾아 돌려준다.
+const usCodeKey = (code) => String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+let usCodeIndex = new Map(); // usCodeKey → 실제 코드
+async function resolveUsCode(code) {
+  code = String(code || '').trim();
+  if (usExchangeCache.has(code)) return code;
+  try { await getMaster(); } catch { return code; }
+  if (usExchangeCache.has(code)) return code;
+  return usCodeIndex.get(usCodeKey(code)) || code;
+}
+
 async function findUsExchange(code) {
   if (usExchangeCache.has(code)) return usExchangeCache.get(code);
   // 1) 종목 조회 TR 로 거래소 확인
@@ -411,6 +423,7 @@ async function getUsChart(code, period) {
 // 같은 종목/주기를 짧은 시간에 반복 조회하지 않도록 1분 캐시
 const chartCache = new Map();
 async function getChart(market, code, period) {
+  if (market === 'us') code = await resolveUsCode(code);
   const key = `${market}:${code}:${period}`;
   const hit = chartCache.get(key);
   if (hit && Date.now() - hit.at < 60_000) return hit.data;
@@ -633,6 +646,13 @@ async function loadMaster() {
       sector: (x.upgb || '').trim(), isEtf: x.isEtf === 'Y', _n: normalize(name), _e: normalize(ename), _c: toChosung(normalize(name)) };
   });
   // usa10099 응답에 같은 종목이 중복으로 오는 경우가 있어 시장+코드로 중복 제거
+  const index = new Map();
+  for (const it of usItems) {
+    const k = usCodeKey(it.code);
+    // 대소문자만 다른 코드가 겹치면 전부 대문자인 쪽을 우선 (나머지는 정확한 코드로만 조회)
+    if (it.code && (!index.has(k) || it.code === it.code.toUpperCase())) index.set(k, it.code);
+  }
+  usCodeIndex = index;
   const seen = new Set();
   return [...dom(kospi.list, '코스피'), ...dom(kosdaq.list, '코스닥'), ...usItems].filter((x) => {
     const k = `${x.market}:${x.code}`;
@@ -690,6 +710,7 @@ async function searchStocks(query, limit = 30) {
 // 종목 하나의 현재가
 async function getQuote(market, code) {
   if (market === 'us') {
+    code = await resolveUsCode(code);
     const stex = usExchangeCache.get(code) || await findUsExchange(code) || 'ND';
     const r = await callTr('/api/us/mrkcond', 'usa20100', { stex_tp: stex, stk_cd: code });
     return {
@@ -989,8 +1010,9 @@ const server = http.createServer(async (req, res) => {
         return send(200, { q, items: await searchStocks(q) });
       }
       const market = url.searchParams.get('market') === 'us' ? 'us' : 'dom';
-      const code = (url.searchParams.get('code') || '').trim().toUpperCase();
-      if (!/^[A-Z0-9._]{1,12}$/.test(code)) return send(400, { error: '잘못된 요청입니다.' });
+      const raw = (url.searchParams.get('code') || '').trim();
+      const code = market === 'us' ? raw : raw.toUpperCase(); // 미국 코드는 대소문자 구분
+      if (!/^[A-Za-z0-9._]{1,12}$/.test(code)) return send(400, { error: '잘못된 요청입니다.' });
       return send(200, await getQuote(market, code));
     } catch (e) {
       console.error('[오류] 검색/시세:', e.message);
@@ -1019,13 +1041,14 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/chart') {
     const market = url.searchParams.get('market') === 'us' ? 'us' : 'dom';
-    const code = (url.searchParams.get('code') || '').trim().toUpperCase();
+    const rawCode = (url.searchParams.get('code') || '').trim();
+    const code = market === 'us' ? rawCode : rawCode.toUpperCase(); // 미국 코드는 대소문자 구분
     const period = url.searchParams.get('period') || 'D';
     const json = (status, obj) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(obj));
     };
-    if (!/^[A-Z0-9._]{1,12}$/.test(code) || !CHART_LOOKBACK_DAYS[period]) return json(400, { error: '잘못된 요청입니다.' });
+    if (!/^[A-Za-z0-9._]{1,12}$/.test(code) || !CHART_LOOKBACK_DAYS[period]) return json(400, { error: '잘못된 요청입니다.' });
     try {
       json(200, await getChart(market, code, period));
     } catch (e) {
