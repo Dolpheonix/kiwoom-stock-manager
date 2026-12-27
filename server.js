@@ -3,6 +3,9 @@
 
 const http = require('http');
 const crypto = require('crypto');
+const { createProvider } = require('./llm');
+const { createWebSearch } = require('./websearch');
+const { ChatAgent } = require('./chat');
 const fs = require('fs');
 const path = require('path');
 
@@ -702,12 +705,84 @@ function checkAuth(req, res) {
 }
 setInterval(() => { const now = Date.now(); for (const [k, v] of failures) if (now - v.first > FAIL_WINDOW && !(v.blockedUntil > now)) failures.delete(k); }, 60_000).unref();
 
+// ---------- 챗봇 (DeepSeek / OpenAI) ----------
+// 키가 없으면 채팅 기능만 꺼지고 나머지는 그대로 동작한다.
+let chatAgent = null;
+let chatInfo = { enabled: false, reason: '.env 에 DEEPSEEK_API_KEY 또는 OPENAI_API_KEY 를 설정하면 사용할 수 있습니다.' };
+try {
+  const provider = createProvider();
+  if (provider) {
+    const webSearch = createWebSearch();
+    // 질문마다 계좌를 다시 조회하지 않도록 15초 캐시
+    let pfCache = { at: 0, data: null };
+    const getPortfolioCached = async () => {
+      if (pfCache.data && Date.now() - pfCache.at < 15_000) return pfCache.data;
+      const data = await getAll();
+      pfCache = { at: Date.now(), data };
+      return data;
+    };
+    chatAgent = new ChatAgent({ provider, webSearch, getPortfolio: getPortfolioCached, searchStocks, getQuote, getChart, getRankingPage, getWatchlist });
+    chatInfo = { enabled: true, provider: provider.name, model: provider.model, webSearch: webSearch?.name || null };
+  }
+} catch (e) {
+  console.error('[오류] 챗봇 설정:', e.message);
+  chatInfo = { enabled: false, reason: e.message };
+}
+
+// 호출 제한: 1분에 15회, 동시에 2개까지 (요금과 키움 호출 제한 보호)
+const chatHits = [];
+let chatRunning = 0;
+
+async function handleChat(req, res) {
+  const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  if (req.method === 'GET') return json(200, chatInfo);
+  if (req.method !== 'POST') return json(405, { error: '허용되지 않은 메서드입니다.' });
+  // 다른 사이트가 브라우저를 통해 몰래 보내지 못하도록: 같은 출처의 JSON 요청만
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return json(403, { error: '허용되지 않은 요청입니다.' });
+  if (!/^application\/json/.test(req.headers['content-type'] || '')) return json(415, { error: 'JSON 요청만 받습니다.' });
+  if (!chatAgent) return json(503, { error: chatInfo.reason });
+
+  let raw = '';
+  for await (const chunk of req) { raw += chunk; if (raw.length > 60_000) return json(413, { error: '대화가 너무 깁니다. 새 대화를 시작하세요.' }); }
+  let body;
+  try { body = JSON.parse(raw); } catch { return json(400, { error: '잘못된 요청입니다.' }); }
+  const history = (Array.isArray(body.messages) ? body.messages : [])
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .slice(-16)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
+  if (!history.length || history[history.length - 1].role !== 'user') return json(400, { error: '질문이 없습니다.' });
+
+  const now = Date.now();
+  while (chatHits.length && now - chatHits[0] > 60_000) chatHits.shift();
+  if (chatHits.length >= 15 || chatRunning >= 2) return json(429, { error: '질문이 너무 잦습니다. 잠시 후 다시 시도하세요.' });
+  chatHits.push(now);
+  chatRunning++;
+
+  // 답변은 SSE 로 흘려 보냄. 브라우저가 연결을 끊으면 LLM 호출도 중단
+  const ac = new AbortController();
+  res.on('close', () => ac.abort());
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+  const send = (ev) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); };
+  try {
+    await chatAgent.run({ history, context: body.context, signal: ac.signal, onEvent: send });
+    send({ type: 'done' });
+  } catch (e) {
+    if (!ac.signal.aborted) { console.error('[오류] 챗봇:', e.message); send({ type: 'error', message: e.message }); }
+  } finally {
+    chatRunning--;
+    res.end();
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   if (!checkAuth(req, res)) return;
   const url = new URL(req.url, `http://${req.headers.host}`);
+
+  if (url.pathname === '/api/chat') return handleChat(req, res);
 
   if (url.pathname === '/api/portfolio') {
     try {
@@ -805,6 +880,7 @@ const server = http.createServer(async (req, res) => {
 // 기본은 127.0.0.1 바인딩 (이 PC 또는 같은 서버의 리버스 프록시만 접근)
 server.listen(PORT, HOST, () => {
   console.log(`키움 포트폴리오 대시보드: http://${IS_LOOPBACK ? 'localhost' : HOST}:${PORT}  (${MODE === 'mock' ? '모의투자' : '실전투자'})${DASH_PASSWORD ? ' · 비밀번호 사용' : ''}`);
+  console.log(chatInfo.enabled ? `챗봇: ${chatInfo.provider} · ${chatInfo.model}${chatInfo.webSearch ? ` · 웹 검색 ${chatInfo.webSearch}` : ' · 웹 검색 없음'}` : '챗봇: 꺼짐 (' + chatInfo.reason + ')');
   // 첫 검색이 느리지 않도록 종목 목록을 미리 받아 둠
   getMaster().then((items) => console.log(`종목 목록 ${items.length.toLocaleString()}개 준비됨`))
     .catch((e) => console.warn('[경고] 종목 목록 미리 받기 실패 (검색 시 다시 시도):', e.message));
