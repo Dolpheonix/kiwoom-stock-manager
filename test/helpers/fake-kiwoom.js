@@ -18,10 +18,21 @@ const fixtures = {
   ka10095: () => ({ atn_stk_infr: [{ stk_cd: '005930', stk_nm: '삼성전자', cur_prc: '+100000', pred_pre: '+1000', flu_rt: '+1.01', trde_qty: '1000', open_pric: '99000', high_pric: '101000', low_pric: '98000', mac: '5970000' }] }),
   ka10099: () => ({ list: [] }),
   usa10099: () => ({ list: [] }),
-  kt10000: (n) => ({ ord_no: String(n).padStart(7, '0'), return_msg: '정상적으로 처리되었습니다' }),
-  kt10001: (n) => ({ ord_no: String(n).padStart(7, '0'), return_msg: '정상적으로 처리되었습니다' }),
-  kt10003: (n) => ({ ord_no: String(n).padStart(7, '0'), return_msg: '매수취소 주문입력이 완료되었습니다' }),
+  // 주문은 open 에 미체결로 쌓아 두고, 정정·취소하면 바꾼다 (ka10075 미체결 조회에 반영)
+  kt10000: (n, b) => placeOrder(n, b, '+매수'),
+  kt10001: (n, b) => placeOrder(n, b, '-매도'),
+  kt10002: (n, b) => { const o = open.get(b.orig_ord_no); open.delete(b.orig_ord_no); const no = String(n).padStart(7, '0'); if (o) open.set(no, { ...o, ord_no: no, ord_pric: b.mdfy_uv }); return { ord_no: no, base_orig_ord_no: b.orig_ord_no, return_msg: '매수정정 주문입력이 완료되었습니다' }; },
+  kt10003: (n, b) => { open.delete(b.orig_ord_no); return { ord_no: String(n).padStart(7, '0'), return_msg: '매수취소 주문입력이 완료되었습니다' }; },
+  ka10075: () => ({ oso: [...open.values()] }),
+  ka10076: () => ({ cntr: [] }),
+  ust21510: () => ({ result_list: [] }),
 };
+const open = new Map();
+function placeOrder(n, b, io) {
+  const no = String(n).padStart(7, '0');
+  open.set(no, { ord_no: no, stk_cd: b.stk_cd, stk_nm: '삼성전자', io_tp_nm: io, trde_tp: b.trde_tp === '3' ? '시장가' : '보통', ord_qty: b.ord_qty, oso_qty: b.ord_qty, ord_pric: b.ord_uv || '0', cntr_tot_amt: '0', ord_stt: '접수', tm: '100000' });
+  return { ord_no: no, return_msg: '정상적으로 처리되었습니다' };
+}
 
 let n = 0;
 const realFetch = globalThis.fetch;
@@ -37,7 +48,7 @@ globalThis.fetch = async (url, opts = {}) => {
   let data;
   if (u.pathname === '/oauth2/token') data = { token: TOKEN, token_type: 'bearer', expires_dt: '20991231235959', return_code: 0 };
   else if (u.pathname === '/oauth2/revoke') data = { return_code: 0, return_msg: '정상적으로 처리되었습니다' };
-  else if (fixtures[apiId]) data = { return_code: 0, ...fixtures[apiId](++n) };
+  else if (fixtures[apiId]) data = { return_code: 0, ...fixtures[apiId](++n, body) };
   else data = { return_code: 1, return_msg: `fake-kiwoom: ${apiId} 미지원` };
   return new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json', 'cont-yn': 'N', 'next-key': '' } });
 };

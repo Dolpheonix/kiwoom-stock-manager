@@ -24,6 +24,7 @@ function makeService(opts = {}) {
     mode: 'real',
     env: { DATA_DIR: dataDir, ORDER_ENABLED: '1', ORDER_MAX_KRW: '1000000', ORDER_DAILY_MAX_KRW: '3000000', ORDER_OTP_SECRET: OTP, ORDER_PIN: PIN, ...opts.env },
     callTr: async (endpoint, apiId, body) => {
+      if (opts.broker && ['ka10075', 'ka10076', 'ust21510'].includes(apiId)) return opts.broker(apiId, body); // 체결 조회
       calls.push({ endpoint, apiId, body });
       const msg = opts.fail?.(apiId, body);
       if (msg) { const e = new Error(`${apiId} 조회 실패 (HTTP 200): ${msg}`); e.returnCode = 20; e.returnMsg = msg; throw e; }
@@ -227,4 +228,100 @@ test('키움 거절: 장 시간 거절은 알기 쉬운 메시지, 사유·코�
   assert.equal(log[0].session, '휴장(주말)');
   assert.equal(log[0].error, '[2000](571489:장이 열리지않는 날입니다.)'); // 'kt10000 조회 실패 (HTTP 200):' 접두어 제거
   assert.equal(svc.usedTodayKrw(), 0); // 실패한 주문은 한도에 안 쌓임
+});
+
+// ---------- 체결 상태 ----------
+// 가짜 키움 체결 조회 결과를 state 로 바꿔 가며 확인
+const broker = (state) => async (apiId) => {
+  if (apiId === 'ka10075') return { oso: state.domOpen || [] };
+  if (apiId === 'ka10076') return { cntr: state.domFills || [] };
+  if (apiId === 'ust21510') return { result_lsit: state.us || [] }; // 문서 예시의 오타 키도 받아야 함
+  return {};
+};
+
+test('체결 상태: 키움 조회 결과를 주문에 붙이고, 앱 밖 주문은 others 로', async () => {
+  const state = {
+    domOpen: [
+      { ord_no: '0000001', stk_cd: '005930', stk_nm: '삼성전자', io_tp_nm: '+매수', trde_tp: '보통', ord_qty: '2', oso_qty: '1', ord_pric: '100000', cntr_tot_amt: '99500', ord_stt: '접수', tm: '091500' },
+      { ord_no: '0000099', stk_cd: '000660', stk_nm: 'SK하이닉스', io_tp_nm: '-매도', trde_tp: '보통', ord_qty: '3', oso_qty: '3', ord_pric: '1200000', cntr_tot_amt: '0', ord_stt: '접수', tm: '093000' },
+    ],
+    domFills: [],
+    us: [{ ord_no: '000000002', stk_cd: 'SPCX', frgn_stk_nm: '스페이스X', slby_tp: '2', slby_tp_nm: '매수', frgn_trde_nm: '지정가', ord_qty: '000000000001', cntr_qty: '000000000001', ord_remnq: '000000000000', ord_uv: '150.0000', cntr_uv: '149.5000', ord_stat: '체결', ord_time: '23:31:00' }],
+  };
+  const { svc } = makeService({ broker: broker(state) });
+  await svc.place({ token: (await svc.preview(domBuy({ qty: 2 }))).token, code: otp() });
+  svc.lastOtpCounter = 0;
+  await svc.place({ token: (await svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 1, price: 150 })).token, code: otp() });
+
+  const r = await svc.todayWithStatus({ fresh: true });
+  const [us, dom] = r.orders;
+  assert.deepEqual([dom.status.label, dom.status.filledQty, dom.status.remainQty, dom.status.fillPrice], ['일부 체결', 1, 1, 99500]);
+  assert.deepEqual([us.status.label, us.status.filledQty, us.status.fillPrice], ['체결', 1, 149.5]);
+  assert.equal(r.others.length, 1);
+  assert.deepEqual([r.others[0].ordNo, r.others[0].side, r.others[0].status.label], ['0000099', 'sell', '미체결']);
+});
+
+test('체결 상태: 조회 실패는 errors 로 알리고 나머지는 그대로', async () => {
+  const { svc } = makeService({ broker: async (apiId) => { if (apiId === 'ust21510') throw new Error('us down'); return {}; } });
+  await svc.place({ token: (await svc.preview(domBuy())).token, code: otp() });
+  const r = await svc.todayWithStatus({ fresh: true });
+  assert.equal(r.errors.us, 'us down');
+  assert.equal(r.orders[0].status, null); // 키움 목록에 없으면 상태 없음
+});
+
+// ---------- 정정 ----------
+test('정정: 남은 수량 전부를 새 가격으로, 최신 주문번호로 이어서 정정·취소', async () => {
+  const state = { domOpen: [] };
+  const { svc, calls } = makeService({ broker: broker(state) });
+  const placed = await svc.place({ token: (await svc.preview(domBuy({ qty: 2, price: 95000 }))).token, code: otp() });
+  state.domOpen = [{ ord_no: placed.ordNo, stk_cd: '005930', io_tp_nm: '+매수', ord_qty: '2', oso_qty: '2', ord_pric: '95000', cntr_tot_amt: '0', ord_stt: '접수' }];
+
+  await rejects(svc.modify({ ordNo: placed.ordNo, price: 95000, code: otp() }), 400, /같습니다/);
+  await rejects(svc.modify({ ordNo: placed.ordNo, price: 96000, code: PIN }), 401); // OTP 모드에서 PIN 불가
+
+  svc.lastOtpCounter = 0;
+  const m1 = await svc.modify({ ordNo: placed.ordNo, price: 97000, code: otp() });
+  assert.equal(m1.ok, true);
+  assert.deepEqual(calls.at(-1), { endpoint: '/api/dostk/ordr', apiId: 'kt10002', body: { dmst_stex_tp: 'KRX', orig_ord_no: placed.ordNo, stk_cd: '005930', mdfy_qty: '0', mdfy_uv: '97000', mdfy_cond_uv: '' } });
+  assert.equal(svc.usedTodayKrw(), 190000 + 4000); // 올린 만큼(2주 × 2,000원) 하루 한도 사용
+
+  const o = svc.todayOrders()[0];
+  assert.deepEqual([o.currentOrdNo, o.price, o.modified], [m1.ordNo, 97000, 1]);
+
+  // 두 번째 정정은 새 주문번호로
+  state.domOpen = [{ ord_no: m1.ordNo, stk_cd: '005930', io_tp_nm: '+매수', ord_qty: '2', oso_qty: '2', ord_pric: '97000', cntr_tot_amt: '0', ord_stt: '접수' }];
+  svc.lastOtpCounter = 0;
+  const m2 = await svc.modify({ ordNo: placed.ordNo, price: 96000, code: otp() });
+  assert.equal(calls.at(-1).body.orig_ord_no, m1.ordNo);
+  assert.equal(svc.usedTodayKrw(), 194000); // 내리면 한도를 더 쓰지 않음
+
+  // 취소도 최신 주문번호로
+  await svc.cancel({ ordNo: placed.ordNo, code: PIN });
+  assert.deepEqual(calls.at(-1).body, { dmst_stex_tp: 'KRX', orig_ord_no: m2.ordNo, stk_cd: '005930', cncl_qty: '0' });
+  assert.equal(svc.todayOrders()[0].cancelled, true);
+  await rejects(svc.modify({ ordNo: placed.ordNo, price: 95000, code: otp() }), 400, /취소한 주문/);
+});
+
+test('정정: 이미 체결됐거나 한도를 넘으면 거부, 미국은 ust20002, 시장가는 불가', async () => {
+  const state = { domOpen: [], domFills: [], us: [] };
+  const { svc, calls } = makeService({ broker: broker(state) });
+  const d = await svc.place({ token: (await svc.preview(domBuy({ qty: 5, price: 100000 }))).token, code: otp() });
+  state.domFills = [{ ord_no: d.ordNo, stk_cd: '005930', io_tp_nm: '+매수', ord_qty: '5', cntr_qty: '5', oso_qty: '0', ord_pric: '100000', cntr_pric: '100000', ord_stt: '체결' }];
+  svc.lastOtpCounter = 0;
+  await rejects(svc.modify({ ordNo: d.ordNo, price: 99000, code: otp() }), 400, /이미 모두 체결/);
+
+  state.domFills = [];
+  state.domOpen = [{ ord_no: d.ordNo, stk_cd: '005930', io_tp_nm: '+매수', ord_qty: '5', oso_qty: '5', ord_pric: '100000', cntr_tot_amt: '0' }];
+  await rejects(svc.modify({ ordNo: d.ordNo, price: 210000, code: otp() }), 400, /1회 주문 한도/); // 5주 × 21만 = 105만
+
+  svc.lastOtpCounter = 0;
+  const u = await svc.place({ token: (await svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 1, price: 150 })).token, code: otp() });
+  state.us = [{ ord_no: u.ordNo, stk_cd: 'SPCX', slby_tp: '2', ord_qty: '1', cntr_qty: '0', ord_remnq: '1', ord_uv: '150', ord_stat: '접수' }];
+  svc.lastOtpCounter = 0;
+  await svc.modify({ ordNo: u.ordNo, price: 151.25, code: otp() });
+  assert.deepEqual(calls.at(-1), { endpoint: '/api/us/ordr', apiId: 'ust20002', body: { orig_ord_no: u.ordNo, stex_tp: 'NY', stk_cd: 'SPCX', mdfy_uv: '151.25', stop_pric: '' } });
+
+  svc.lastOtpCounter = 0;
+  const mkt = await svc.place({ token: (await svc.preview(domBuy({ priceType: 'market', price: undefined }))).token, code: otp() });
+  await rejects(svc.modify({ ordNo: mkt.ordNo, price: 99000, code: otp() }), 400, /지정가 주문만/);
 });
