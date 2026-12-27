@@ -4,7 +4,8 @@
   "private": true,
   "description": "키움증권 REST API로 보유 종목과 손익을 조회하는 로컬 대시보드",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test \"test/**/*.test.js\""
   },
-  "engines": { "node": ">=18" }
+  "engines": { "node": ">=22" }
 }

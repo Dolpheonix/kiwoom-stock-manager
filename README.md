@@ -1,6 +1,6 @@
 # 내 주식 현황 (키움증권 REST API)
 
-키움 REST API로 보유 종목, 평가손익, 예수금을 조회하는 로컬 대시보드입니다. Node.js 18 이상만 있으면 되고, 별도 패키지 설치는 필요 없습니다.
+키움 REST API로 보유 종목, 평가손익, 예수금을 조회하는 로컬 대시보드입니다. Node.js 22 이상만 있으면 되고, 별도 패키지 설치는 필요 없습니다.
 
 ## 설정
 
@@ -153,6 +153,23 @@ Google Authenticator, Microsoft Authenticator 같은 OTP 앱(TOTP, 30초·6자�
 - `websearch.js`: 웹 검색 클래스 (`TavilySearch`, `BraveSearch`)
 - `chat.js`: 시스템 프롬프트, 조회 도구(`search_stock`, `get_quote`, `get_chart_summary`, `get_ranking`, `get_watchlist`, `web_search`), 도구 호출 루프
 - `server.js`의 `/api/chat`: 답변을 SSE로 흘려 보냅니다.
+
+## 테스트
+
+```bash
+npm test
+```
+
+Node 내장 테스트(`node:test`)를 써서 별도 패키지가 필요 없습니다. GitHub Actions 가 PR 과 master push 마다 Node 22·24 에서 자동으로 돌립니다(`.github/workflows/test.yml`).
+
+- `test/totp.test.js`: RFC 6238 테스트 벡터, 허용 시간 범위
+- `test/market.test.js`: 국내·미국 장 구간, 서머타임, 휴장 판정, 실제 키움 거절 문구 분류
+- `test/order.test.js`: 주문 검증, 1회·하루 한도, 매도 수량, 확인 토큰, OTP·PIN·재사용 방지·잠금, 키움 요청 형식, 취소, 거절 기록
+- `test/chat.test.js`: 차트 요약, 도구 호출 루프와 상한, 시스템 프롬프트(화면 정보 정리), 주문 도구 없음
+- `test/llm.test.js`: DeepSeek/OpenAI 요청 형식, 스트리밍 조립, 웹 검색 응답 해석
+- `test/server.test.js`: 실제 `server.js` 를 띄워 로그인, 계좌 조회, 주문 API, 챗봇 꺼짐, 긴급 차단, 종료 시 토큰 폐기(Linux/macOS)를 HTTP 로 확인
+
+키움 API 는 `test/helpers/fake-kiwoom.js` 가 가짜 응답으로 대신하고 그 밖의 외부 요청은 모두 막으므로, **테스트에서 실제 주문이나 토큰 폐기가 나가지 않습니다.** 키움 응답 형식이 바뀌거나 새로 확인한 응답이 생기면 이 파일과 해당 테스트에 추가하세요.
 
 ## 차트
 

@@ -1,0 +1,43 @@
+// 통합 테스트용: `node -r test/helpers/fake-kiwoom.js server.js` 로 띄우면
+// 키움 API 를 가짜 응답으로 대신하고, 그 밖의 외부 요청은 모두 막는다 (실제 주문·토큰 폐기가 절대 나가지 않음).
+// 받은 요청은 FAKE_KIWOOM_LOG 파일에 한 줄씩 기록한다.
+
+const fs = require('fs');
+const LOG = process.env.FAKE_KIWOOM_LOG;
+const TOKEN = 'fake-token-1234';
+
+const fixtures = {
+  kt00018: () => ({
+    tot_pur_amt: '450000', tot_evlt_amt: '500000', tot_evlt_pl: '50000', tot_prft_rt: '11.11',
+    acnt_evlt_remn_indv_tot: [{ stk_cd: 'A005930', stk_nm: '삼성전자', rmnd_qty: '5', trde_able_qty: '3', pur_pric: '90000', cur_prc: '+100000', pred_close_pric: '99000', pur_amt: '450000', evlt_amt: '500000', evltv_prft: '50000', prft_rt: '11.11', poss_rt: '100' }],
+  }),
+  kt00001: () => ({ entr: '500000', d1_entra: '500000', d2_entra: '500000', ord_alow_amt: '500000', pymn_alow_amt: '500000' }),
+  ust21070: () => ({ result_list: [] }),
+  ust21110: () => ({ result_list: [{ crnc_code: 'USD', fc_entra: '100.00', fc_ord_alowa: '100.00', fc_pymn_alowa: '100.00' }] }),
+  ust21160: () => ({ usd_exch_rate: '1,400.00', d0_setl_dt: '20261228', d0_usd_fx_entr: '100.000' }),
+  ka10095: () => ({ atn_stk_infr: [{ stk_cd: '005930', stk_nm: '삼성전자', cur_prc: '+100000', pred_pre: '+1000', flu_rt: '+1.01', trde_qty: '1000', open_pric: '99000', high_pric: '101000', low_pric: '98000', mac: '5970000' }] }),
+  ka10099: () => ({ list: [] }),
+  usa10099: () => ({ list: [] }),
+  kt10000: (n) => ({ ord_no: String(n).padStart(7, '0'), return_msg: '정상적으로 처리되었습니다' }),
+  kt10001: (n) => ({ ord_no: String(n).padStart(7, '0'), return_msg: '정상적으로 처리되었습니다' }),
+  kt10003: (n) => ({ ord_no: String(n).padStart(7, '0'), return_msg: '매수취소 주문입력이 완료되었습니다' }),
+};
+
+let n = 0;
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => {
+  const u = new URL(String(url));
+  if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') return realFetch(url, opts);
+  if (!/(^|\.)kiwoom\.com$/.test(u.hostname)) throw new Error(`fake-kiwoom: 외부 요청 차단 ${u.hostname}`);
+
+  const apiId = opts.headers?.['api-id'] || (u.pathname === '/oauth2/token' ? 'token' : '');
+  const body = opts.body ? JSON.parse(opts.body) : {};
+  if (LOG) fs.appendFileSync(LOG, JSON.stringify({ path: u.pathname, apiId, auth: opts.headers?.authorization, body }) + '\n');
+
+  let data;
+  if (u.pathname === '/oauth2/token') data = { token: TOKEN, token_type: 'bearer', expires_dt: '20991231235959', return_code: 0 };
+  else if (u.pathname === '/oauth2/revoke') data = { return_code: 0, return_msg: '정상적으로 처리되었습니다' };
+  else if (fixtures[apiId]) data = { return_code: 0, ...fixtures[apiId](++n) };
+  else data = { return_code: 1, return_msg: `fake-kiwoom: ${apiId} 미지원` };
+  return new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json', 'cont-yn': 'N', 'next-key': '' } });
+};
