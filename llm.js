@@ -30,18 +30,30 @@ class ChatProvider {
     return msg;
   }
 
+  // 오류 응답을 보고 요청을 고쳐 한 번 더 보낼 수 있으면 고친 body 를, 아니면 null 을 돌려준다
+  retryBody() { return null; }
+
   async *stream({ messages, tools, signal }) {
-    const res = await fetch(`${this.baseUrl}/chat/completions`, {
+    const send = (body) => fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` },
-      body: JSON.stringify(this.buildBody({ messages, tools })),
+      body: JSON.stringify(body),
       signal,
     });
+    const errorOf = async (r) => {
+      const text = await r.text().catch(() => '');
+      try { return String(JSON.parse(text).error?.message || text); } catch { return text; }
+    };
+    let body = this.buildBody({ messages, tools });
+    let res = await send(body);
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      let msg = text;
-      try { msg = JSON.parse(text).error?.message || text; } catch {}
-      throw new Error(`${this.name} 응답 오류 (HTTP ${res.status}): ${String(msg).slice(0, 300)}`);
+      let msg = await errorOf(res);
+      const fixed = this.retryBody({ body, status: res.status, message: msg });
+      if (fixed) {
+        res = await send(fixed);
+        if (!res.ok) msg = await errorOf(res);
+      }
+      if (!res.ok) throw new Error(`${this.name} 응답 오류 (HTTP ${res.status}): ${msg.slice(0, 300)}`);
     }
 
     let content = '';
@@ -89,8 +101,9 @@ class DeepSeekProvider extends ChatProvider {
 
 // OpenAI: https://platform.openai.com/docs/api-reference/chat
 class OpenAIProvider extends ChatProvider {
-  constructor({ apiKey, model = 'gpt-5-mini', baseUrl = 'https://api.openai.com/v1', ...rest }) {
+  constructor({ apiKey, model = 'gpt-5-mini', baseUrl = 'https://api.openai.com/v1', reasoningEffort = '', ...rest }) {
     super({ name: 'OpenAI', baseUrl, apiKey, model, ...rest });
+    this.reasoningEffort = reasoningEffort; // 비어 있으면 모델 기본값
   }
 
   // 최신 모델은 max_tokens 대신 max_completion_tokens 를 쓰고, 추론 모델은 temperature 를 받지 않는다
@@ -100,7 +113,16 @@ class OpenAIProvider extends ChatProvider {
     delete body.temperature;
     // 추론 모델은 생각하는 데도 토큰을 쓰므로 여유를 둔다
     body.max_completion_tokens = this.maxTokens * 4;
+    if (this.reasoningEffort) body.reasoning_effort = this.reasoningEffort;
     return body;
+  }
+
+  // 일부 최신 모델은 Chat Completions 에서 도구와 추론을 함께 쓰지 못한다.
+  // 그 오류를 받으면 추론을 끄고(reasoning_effort=none) 다시 보내고, 이후 요청에도 유지한다.
+  retryBody({ body, status, message }) {
+    if (status !== 400 || !/reasoning_effort/.test(message) || body.reasoning_effort === 'none') return null;
+    this.reasoningEffort = 'none';
+    return { ...body, reasoning_effort: 'none' };
   }
 }
 
@@ -118,6 +140,7 @@ function createProvider(env = process.env) {
     apiKey,
     ...(env.CHAT_MODEL ? { model: env.CHAT_MODEL } : {}),
     ...(env.CHAT_BASE_URL ? { baseUrl: env.CHAT_BASE_URL } : {}),
+    ...(name === 'openai' && env.CHAT_REASONING_EFFORT ? { reasoningEffort: env.CHAT_REASONING_EFFORT.trim().toLowerCase() } : {}),
   });
 }
 

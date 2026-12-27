@@ -95,3 +95,37 @@ test('웹 검색: 키로 선택, Tavily/Brave 응답 해석', async () => {
   const w = await new BraveSearch('bk').search('하이닉스');
   assert.equal(w[0].title, 'W');
 });
+
+test('OpenAI: 도구와 추론이 충돌하는 모델은 reasoning_effort=none 으로 한 번 다시 보내고 유지', async () => {
+  const bodies = [];
+  const conflict = "On this model, function tools conflict with the default 'reasoning_effort' in Chat Completions.";
+  globalThis.fetch = async (url, init) => {
+    const b = JSON.parse(init.body);
+    bodies.push(b);
+    if (b.reasoning_effort !== 'none') return new Response(JSON.stringify({ error: { message: conflict } }), { status: 400 });
+    return sse([{ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }, '[DONE]']);
+  };
+  const p = new OpenAIProvider({ apiKey: 'k' });
+  const run = async () => { const ev = []; for await (const e of p.stream({ messages: [] })) ev.push(e); return ev; };
+  assert.equal((await run())[0].delta, 'ok');
+  assert.deepEqual(bodies.map((b) => b.reasoning_effort), [undefined, 'none']);
+  await run(); // 다음 요청은 처음부터 none
+  assert.deepEqual(bodies.map((b) => b.reasoning_effort), [undefined, 'none', 'none']);
+});
+
+test('OpenAI: 다시 보내도 실패하면 그 오류를 알리고, 다른 400 은 다시 보내지 않음', async () => {
+  let n = 0;
+  globalThis.fetch = async () => { n++; return new Response(JSON.stringify({ error: { message: "bad 'reasoning_effort'" } }), { status: 400 }); };
+  await assert.rejects(new OpenAIProvider({ apiKey: 'k' }).stream({ messages: [] }).next(), /HTTP 400\): bad 'reasoning_effort'/);
+  assert.equal(n, 2);
+  n = 0;
+  globalThis.fetch = async () => { n++; return new Response(JSON.stringify({ error: { message: 'bad model' } }), { status: 400 }); };
+  await assert.rejects(new OpenAIProvider({ apiKey: 'k' }).stream({ messages: [] }).next(), /bad model/);
+  assert.equal(n, 1);
+});
+
+test('CHAT_REASONING_EFFORT 는 OpenAI 요청에만 들어감', () => {
+  assert.equal(createProvider({ OPENAI_API_KEY: 'k', CHAT_REASONING_EFFORT: 'Low' }).buildBody({ messages: [] }).reasoning_effort, 'low');
+  assert.equal(createProvider({ OPENAI_API_KEY: 'k' }).buildBody({ messages: [] }).reasoning_effort, undefined);
+  assert.equal(createProvider({ DEEPSEEK_API_KEY: 'k', CHAT_REASONING_EFFORT: 'low' }).buildBody({ messages: [] }).reasoning_effort, undefined);
+});
