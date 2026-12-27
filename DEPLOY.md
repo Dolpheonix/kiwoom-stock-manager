@@ -82,7 +82,7 @@ caddy version   # v2.8 이상 확인
 
 ```powershell
 ssh -i stock-key.pem ubuntu@<탄력적IP> "mkdir -p ~/stock-manager"
-scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js package.json public deploy ubuntu@<탄력적IP>:~/stock-manager/
+scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js market.js package.json public deploy ubuntu@<탄력적IP>:~/stock-manager/
 ```
 
 ## 7. 서버에 `.env` 만들기
@@ -156,7 +156,7 @@ ORDER_DAILY_MAX_KRW=3000000
 PC에서 파일을 다시 올린 뒤 서버에서 재시작합니다.
 
 ```powershell
-scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js package.json public ubuntu@<탄력적IP>:~/stock-manager/
+scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js market.js package.json public ubuntu@<탄력적IP>:~/stock-manager/
 ssh -i stock-key.pem ubuntu@<탄력적IP> "sudo systemctl restart stock-manager"
 ```
 

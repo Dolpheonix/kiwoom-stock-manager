@@ -88,8 +88,15 @@ class ChatAgent {
       '- 표가 도움이 되면 마크다운 표를 쓴다.',
       '',
       `현재 시각: ${kst.toISOString().slice(0, 16).replace('T', ' ')} (한국 시간, ${'일월화수목금토'[kst.getUTCDay()]}요일)`,
-      '정규장: 한국 09:00~15:30, 미국 23:30~06:00 (서머타임 기간 22:30~05:00), 한국 시간 기준. 휴장일은 고려하지 않은 대략값.',
     ];
+    try {
+      const m = await this.d.getMarketStatus?.();
+      if (m) {
+        const line = (name, s) => `${name}: ${s.label}${s.canOrder === true ? ' (주문 가능)' : s.canOrder === null ? ' (주문 가능 여부 불확실)' : ' (주문 불가)'}`
+          + (s.next ? ` · 다음: ${s.next.label} ${new Date(s.next.at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '') + (s.note ? ` · ${s.note}` : '');
+        lines.push('', '## 장 운영 상태 (시간표 기준, 조기 폐장·임시 휴장은 반영 못 함)', line('국내(KRX)', m.krx), line('미국', m.us));
+      }
+    } catch {}
 
     // 계좌 정보
     try {

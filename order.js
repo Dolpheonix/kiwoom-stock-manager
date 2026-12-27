@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { classifyOrderError } = require('./market');
 
 const PIN_FAIL_LIMIT = 5;
 const PIN_LOCK_MS = 30 * 60_000;
@@ -121,8 +122,19 @@ class OrderService {
       return { ok: true, ordNo, message: r.return_msg || '주문이 접수되었습니다.', order: pickOrder(o) };
     } catch (e) {
       const msg = cleanErr(e.message);
-      this.log({ ...entry, ok: false, error: msg });
-      throw new OrderError(msg, 502);
+      const reason = classifyOrderError(e.returnMsg || msg);
+      // 문구로 못 알아봤어도, 장 시간표상 주문 시간이 아니면 그 사실을 함께 알려 줌
+      let session = null;
+      try { session = (await this.d.getMarketStatus?.())?.[o.market === 'us' ? 'us' : 'krx']; } catch {}
+      this.log({ ...entry, ok: false, error: msg, returnCode: e.returnCode, reason, session: session?.label });
+      let text = msg;
+      if (reason === 'market_closed') text = `장 운영 시간이 아니어서 주문이 거절됐습니다.
+(키움 응답: ${msg})`;
+      else if (session && session.canOrder === false) text = `주문이 거절됐습니다. 지금은 ${o.market === 'us' ? '미국' : '국내'} ${session.label} 상태라 장 시간 때문일 수 있습니다.
+(키움 응답: ${msg})`;
+      const err = new OrderError(text, 502);
+      err.reason = reason;
+      throw err;
     }
   }
 

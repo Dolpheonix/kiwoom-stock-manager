@@ -7,6 +7,7 @@ const { createProvider } = require('./llm');
 const { createWebSearch } = require('./websearch');
 const { ChatAgent } = require('./chat');
 const { OrderService, OrderError } = require('./order');
+const { MarketClock } = require('./market');
 const fs = require('fs');
 const path = require('path');
 
@@ -99,7 +100,9 @@ async function callTrPage(endpoint, apiId, body, contYn = 'N', nextKey = '') {
         tokenCache.token = null;
         continue;
       }
-      throw new Error(`${apiId} 조회 실패 (HTTP ${res.status}): ${data.return_msg || JSON.stringify(data)}`);
+      const err = new Error(`${apiId} 조회 실패 (HTTP ${res.status}): ${data.return_msg || JSON.stringify(data)}`);
+      err.returnCode = data.return_code; err.returnMsg = data.return_msg; err.httpStatus = res.status;
+      throw err;
     }
     return { data, contYn: res.headers.get('cont-yn') || 'N', nextKey: res.headers.get('next-key') || '' };
   }
@@ -715,8 +718,18 @@ async function getPortfolioCached() {
   return data;
 }
 
+// ---------- 장 운영 상태 ----------
+const marketClock = new MarketClock({ getChart });
+let marketCache = { at: 0, data: null };
+async function getMarketStatus() {
+  if (marketCache.data && Date.now() - marketCache.at < 30_000) return marketCache.data;
+  const data = await marketClock.status();
+  marketCache = { at: Date.now(), data };
+  return data;
+}
+
 // ---------- 주문 ----------
-const orders = new OrderService({ callTr, getQuote, getPortfolio: getPortfolioCached, findUsExchange, mode: MODE });
+const orders = new OrderService({ callTr, getQuote, getPortfolio: getPortfolioCached, findUsExchange, getMarketStatus, mode: MODE });
 if (orders.enabled && !DASH_PASSWORD) console.warn('[경고] 주문이 켜져 있는데 DASHBOARD_PASSWORD 가 없습니다. 서버에 올릴 때는 꼭 설정하세요.');
 const orderHits = [];
 
@@ -765,7 +778,7 @@ try {
   const provider = createProvider();
   if (provider) {
     const webSearch = createWebSearch();
-    chatAgent = new ChatAgent({ provider, webSearch, getPortfolio: getPortfolioCached, searchStocks, getQuote, getChart, getRankingPage, getWatchlist });
+    chatAgent = new ChatAgent({ provider, webSearch, getPortfolio: getPortfolioCached, getMarketStatus, searchStocks, getQuote, getChart, getRankingPage, getWatchlist });
     chatInfo = { enabled: true, provider: provider.name, model: provider.model, webSearch: webSearch?.name || null };
   }
 } catch (e) {
@@ -827,6 +840,11 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (url.pathname === '/api/chat') return handleChat(req, res);
+  if (url.pathname === '/api/market') {
+    const data = await getMarketStatus().catch((e) => ({ error: e.message }));
+    res.writeHead(data.error ? 502 : 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify(data));
+  }
   if (url.pathname.startsWith('/api/order/')) return handleOrder(req, res, url);
 
   if (url.pathname === '/api/portfolio') {

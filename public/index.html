@@ -196,6 +196,13 @@
   .od-sum { background: var(--bg); border-radius: 10px; padding: 10px 12px; font-variant-numeric: tabular-nums; }
   .od-sum .big { font-size: 20px; font-weight: 700; }
   .od-err { color: var(--up); font-size: 13px; white-space: pre-wrap; }
+  .mkts { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+  .mk { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 10px; border-radius: 999px;
+        border: 1px solid var(--line); background: var(--card); color: var(--muted); white-space: nowrap; }
+  .mk b { color: var(--text); font-weight: 600; }
+  .mk::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .5; }
+  .mk.on::before { background: #10b981; opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, #10b981 25%, transparent); }
+  .mk.ext::before { background: #f59e0b; opacity: 1; }
   .od-err:empty { display: none; }
   .od-warn { background: color-mix(in srgb, #f59e0b 14%, transparent); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
   .od-warn div + div { margin-top: 4px; }
@@ -227,6 +234,7 @@
     <header>
       <h1 id="page-title">자산 요약</h1>
       <div class="controls">
+        <span class="mkts" id="mkts"></span>
         <span id="updated"></span>
         <select id="auto" title="자동 새로고침">
           <option value="0">자동 갱신 끔</option>
@@ -967,6 +975,42 @@ document.getElementById('auto').addEventListener('change', (e) => {
 
 // ---------- 주문 ----------
 // 서버(order.js)가 한도·PIN·1회용 확인 토큰을 검사한다. 화면은 입력과 확인만 맡는다.
+// ---------- 장 운영 상태 ----------
+let mktStatus = null;   // /api/market
+async function loadMarket() {
+  try { mktStatus = await getJson('/api/market'); } catch { mktStatus = null; }
+  renderMarket();
+}
+function untilText(iso) {
+  const ms = new Date(iso) - Date.now();
+  if (ms <= 0) return '곧';
+  const min = Math.round(ms / 60000);
+  if (min < 60) return `${min}분 후`;
+  if (min < 24 * 60) return `${Math.floor(min / 60)}시간 ${min % 60}분 후`;
+  return new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+}
+function renderMarket() {
+  const el = document.getElementById('mkts');
+  if (!mktStatus || mktStatus.error) { el.innerHTML = ''; return; }
+  el.innerHTML = [['국내', mktStatus.krx], ['미국', mktStatus.us]].map(([name, s]) => {
+    const cls = s.regular || s.state === 'pre' && s.market === 'dom' ? 'on' : s.open ? 'ext' : '';
+    const title = [s.note, s.canOrder === true ? '주문 가능 시간' : s.canOrder === null ? '주문 가능 여부는 증권사 설정에 따름' : '주문 불가 시간', '시간표 기준 (조기 폐장·임시 휴장 미반영)'].filter(Boolean).join('\n');
+    return `<span class="mk ${cls}" title="${esc(title)}">${name} <b>${esc(s.label)}</b>${s.next ? ` · ${esc(s.next.label)} ${untilText(s.next.at)}` : ''}</span>`;
+  }).join('');
+}
+// 주문 창 경고: 장 시간이 아니면 알려 주되 막지는 않음 (최종 판단은 키움)
+function marketWarn(mk) {
+  const s = mktStatus && !mktStatus.error ? (mk === 'us' ? mktStatus.us : mktStatus.krx) : null;
+  if (!s || s.canOrder === true) return '';
+  const name = mk === 'us' ? '미국' : '국내';
+  const msg = s.canOrder === null
+    ? `지금은 ${name} ${s.label}입니다. ${s.note || ''}`
+    : `지금은 ${name} ${s.label}이라 주문이 거절될 수 있습니다.${s.next ? ` (${s.next.label}: ${untilText(s.next.at)})` : ''}`;
+  return `<div class="od-warn">⚠ ${esc(msg)}</div>`;
+}
+setInterval(renderMarket, 30_000);
+setInterval(loadMarket, 60_000);
+
 let orderInfo = null;   // /api/order/status
 let ord = null;         // 열린 주문 창 상태
 const dlg = document.getElementById('order-dlg');
@@ -1029,6 +1073,7 @@ function renderOrder() {
       <div class="od-row"><span>수량(주)</span><input id="od-qty" type="number" inputmode="numeric" min="1" step="1" value="${esc(ord.qty)}"></div>
       <div class="hint2">${held ? `보유 ${won(held.qty)}주 · 매도가능 ${won(held.sellableQty ?? held.qty)}주 · 평균 ${fmtPx(it.market, held.avgPrice)}` : '보유하지 않은 종목'}
         ${held && ord.side === 'sell' ? '<button type="button" data-act="all">전량</button>' : ''}</div>
+      ${marketWarn(it.market)}
       <div class="od-sum">예상 금액 <span class="big">${fmtAmt(it.market, amt)}</span>${us && fxRate() ? ` <span class="code">≈ ${won(amt * fxRate())}원</span>` : ''}
         <div class="code">1회 한도 ${won(orderInfo?.maxKrw || 0)}원 · 오늘 남은 한도 ${won(remain)}원</div></div>
       <div class="od-err">${esc(ord.err)}</div>
@@ -1334,6 +1379,7 @@ chatInput.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') chatEl.hidden = true;
 });
 
+loadMarket();
 showView();
 load();
 </script>
