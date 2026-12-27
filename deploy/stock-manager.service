@@ -11,6 +11,9 @@ ExecStart=/usr/bin/node server.js
 Restart=always
 RestartSec=5
 Environment=NODE_ENV=production
+# 주문 기록(orders.jsonl) 저장 위치. systemd 가 /var/lib/stock-manager 를 만들어 주고 쓰기를 허용함
+StateDirectory=stock-manager
+Environment=DATA_DIR=/var/lib/stock-manager
 
 # 최소 권한
 NoNewPrivileges=true

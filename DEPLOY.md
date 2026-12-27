@@ -82,7 +82,7 @@ caddy version   # v2.8 이상 확인
 
 ```powershell
 ssh -i stock-key.pem ubuntu@<탄력적IP> "mkdir -p ~/stock-manager"
-scp -i stock-key.pem -r server.js llm.js chat.js websearch.js package.json public deploy ubuntu@<탄력적IP>:~/stock-manager/
+scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js package.json public deploy ubuntu@<탄력적IP>:~/stock-manager/
 ```
 
 ## 7. 서버에 `.env` 만들기
@@ -137,12 +137,26 @@ journalctl -u caddy -n 30          # certificate obtained 확인
 
 브라우저에서 `https://내주소`를 열고, 7단계에서 정한 아이디와 비밀번호로 로그인합니다.
 
+## 주문 기능을 켤 때 (선택)
+
+`.env`에 아래를 추가하고 `sudo systemctl restart stock-manager`로 재시작합니다. 서비스 파일을 바꿨다면 먼저 `sudo cp ~/kiwoom-stock-manager/deploy/stock-manager.service /etc/systemd/system/ && sudo systemctl daemon-reload`를 실행합니다.
+
+```ini
+ORDER_ENABLED=1
+ORDER_PIN=6자리_이상_숫자
+ORDER_MAX_KRW=1000000
+ORDER_DAILY_MAX_KRW=3000000
+```
+
+- 주문 기록은 `/var/lib/stock-manager/orders.jsonl`에 남습니다(`sudo tail /var/lib/stock-manager/orders.jsonl`).
+- 인터넷에 열린 서버이므로 `DASHBOARD_PASSWORD`는 길게, `ORDER_PIN`은 그것과 다르게 정하세요.
+
 ## 업데이트할 때
 
 PC에서 파일을 다시 올린 뒤 서버에서 재시작합니다.
 
 ```powershell
-scp -i stock-key.pem -r server.js llm.js chat.js websearch.js package.json public ubuntu@<탄력적IP>:~/stock-manager/
+scp -i stock-key.pem -r server.js llm.js chat.js websearch.js order.js package.json public ubuntu@<탄력적IP>:~/stock-manager/
 ssh -i stock-key.pem ubuntu@<탄력적IP> "sudo systemctl restart stock-manager"
 ```
 
