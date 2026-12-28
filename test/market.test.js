@@ -85,6 +85,8 @@ test('classifyOrderError: 실제 키움 응답을 장 시간 거절로 분류', 
     '거래일이 아닙니다',
   ];
   for (const m of closed) assert.equal(classifyOrderError(m), 'market_closed', m);
-  const rejected = ['[2000](571999:매수증거금이 부족합니다)', '주문수량이 매매단위에 맞지 않습니다', '주문가능금액을 초과했습니다', '', null];
+  const insufficient = ['[2000](571999:매수증거금이 부족합니다)', '주문가능금액을 초과했습니다', '[2000](800033:주문가능금액이 부족합니다)', '예수금이 부족합니다'];
+  for (const m of insufficient) assert.equal(classifyOrderError(m), 'insufficient', m);
+  const rejected = ['주문수량이 매매단위에 맞지 않습니다', '', null];
   for (const m of rejected) assert.equal(classifyOrderError(m), 'rejected', String(m));
 });
