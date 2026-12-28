@@ -11,8 +11,8 @@ const OTP = T.generateSecret();
 const PIN = '246810';
 
 const portfolio = () => ({
-  domestic: { holdings: [{ code: '005930', qty: 5, sellableQty: 3 }], deposit: { orderable: 500_000 } },
-  us: { summary: { fxRate: 1400 }, holdings: [{ code: 'SPCX', qty: 9, sellableQty: 9 }], deposit: { usdOrderable: 100 } },
+  domestic: { holdings: [{ code: '005930', qty: 5, sellableQty: 3 }], deposit: { orderable: 1_000_000 } },
+  us: { summary: { fxRate: 1400 }, holdings: [{ code: 'SPCX', qty: 9, sellableQty: 9 }], deposit: { usdOrderable: 1000 } },
 });
 
 // opts.env 로 설정을 덮어쓰고, opts.fail(apiId, body) 가 문자열을 돌려주면 그 메시지로 키움 거절을 흉내 냄
@@ -110,10 +110,10 @@ test('매도: 미보유·매도가능 수량 초과는 거부', async () => {
   await svc.preview({ market: 'dom', side: 'sell', priceType: 'market', code: '005930', qty: 3 });
 });
 
-test('경고: 주문가능금액 초과, 시장가, 현재가와 10% 이상 차이', async () => {
+test('경고: 수수료 포함 시 주문가능금액 근접, 시장가, 현재가와 10% 이상 차이', async () => {
   const { svc } = makeService();
-  const a = await svc.preview(domBuy({ qty: 6 })); // 60만 원 > 주문가능 50만 원
-  assert.ok(a.warnings.some((w) => /주문가능금액/.test(w)));
+  const a = await svc.preview(domBuy({ qty: 10 })); // 정확히 100만 원 = 주문가능 100만 원 → 수수료 더하면 넘음
+  assert.ok(a.warnings.some((w) => /수수료/.test(w)));
   const b = await svc.preview(domBuy({ priceType: 'market', price: undefined }));
   assert.ok(b.warnings.some((w) => /시장가/.test(w)));
   const c = await svc.preview(domBuy({ price: 89_000 }));
@@ -338,4 +338,34 @@ test('미국 종목코드는 대소문자를 지키고, 시세 조회가 찾아 
   }
   assert.deepEqual(seen, ['BRKb', 'brkb', 'BRK.B']); // 입력을 대문자로 바꾸지 않고 넘김
   assert.equal((await svc.preview(domBuy({ code: '0001a0' }))).order.code, '0001A0'); // 국내는 대문자로
+});
+
+test('주문가능금액 부족: 키움에 보내기 전에 막고, 못 쓰는 돈의 이유를 알려 줌', async () => {
+  const { svc, calls } = makeService();
+  svc.d.getPortfolio = async () => ({ domestic: { holdings: [], deposit: { orderable: 500_000 } } });
+  await rejects(svc.preview(domBuy({ qty: 6 })), 400, /주문가능금액이 부족합니다. 필요 600,000원, 주문가능 500,000원\.$/);
+
+  svc.d.getPortfolio = async () => ({
+    domestic: { holdings: [], deposit: { orderable: 0, krwForUs: 593053 } },
+    us: { summary: { fxRate: 1400 }, holdings: [], deposit: { usd: 378.2, usdOrderable: 100, usdPendingBuy: 378.19 } },
+  });
+  await rejects(svc.preview(domBuy()), 400, /원화 593,053원은 미국 주식 원화주문용/);
+  await rejects(svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 1, price: 150 }), 400, /필요 \$150\.00, 주문가능 \$100\.00\. 달러 예수금 \$378\.20 중 \$378\.19는 이미 산 주식의 결제 대금/);
+  assert.equal(calls.length, 0);
+
+  // 예수금 조회가 실패했으면 막지 않음
+  svc.d.getPortfolio = async () => ({ domestic: { holdings: [], deposit: null } });
+  await svc.preview(domBuy());
+});
+
+test('키움이 증거금 부족으로 거절하면 이유를 붙여 알려 줌', async () => {
+  const { svc } = makeService({ fail: () => '[2000](571999:매수증거금이 부족합니다)' });
+  const p = await svc.preview(domBuy());
+  svc.d.getPortfolio = async () => ({ domestic: { deposit: { orderable: 0, krwForUs: 10000 } } });
+  await assert.rejects(svc.place({ token: p.token, code: otp() }), (e) => {
+    assert.equal(e.reason, 'insufficient');
+    assert.match(e.message, /^주문가능금액\(증거금\)이 부족해서 거절됐습니다\. 원화 10,000원은/);
+    assert.match(e.message, /키움 응답: \[2000\]\(571999:매수증거금이 부족합니다\)/);
+    return true;
+  });
 });

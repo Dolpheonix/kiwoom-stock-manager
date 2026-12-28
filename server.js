@@ -173,6 +173,7 @@ async function getPortfolio() {
       d2: num(dep.d2_entra),           // D+2 추정예수금
       orderable: num(dep.ord_alow_amt), // 주문가능금액
       withdrawable: num(dep.pymn_alow_amt), // 출금가능금액
+      krwForUs: num(dep.fc_stk_krw_repl_set_amt), // 해외주식 원화대용 설정금 (미국 주식 원화주문용으로 잡혀 국내 주문에 못 씀)
     };
   } catch (e) {
     console.warn('[경고] 예수금 조회 실패:', e.message);
@@ -243,6 +244,12 @@ async function getUsPortfolio() {
     };
   } catch (e) {
     console.warn('[경고] 미국 예수금 상세 조회 실패:', e.message);
+  }
+
+  // 결제 예정분이 모두 빠진 뒤 남는 달러 (마지막 결제일 기준 외화예수금)
+  if (deposit && settlement?.days?.length) {
+    deposit.usdAfterSettle = settlement.days.at(-1).usdCash;
+    deposit.usdPendingBuy = settlement.days.filter((x) => x.day > 0).reduce((a, x) => a + x.usdBuy, 0);
   }
 
   const holdings = (bal.result_list || []).map((h) => ({

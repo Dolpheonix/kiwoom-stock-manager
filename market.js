@@ -118,10 +118,15 @@ const ymd = (t) => `${t.year}-${String(t.month).padStart(2, '0')}-${String(t.day
 //   [2000](571489:장이 열리지않는 날입니다.     (주말 국내 주문)
 const MARKET_CLOSED_CODES = new Set(['571489', '571563']);
 const MARKET_CLOSED_RE = /장\s*(종료|마감|운영|시작\s*전|개시\s*전)|장이?\s*열리지\s*않|열리지\s*않는\s*날|개장일이\s*아|주문\s*(가능\s*)?시간|주문\s*불\s*가능한?\s*(날|일|시간)|거래\s*(시간|일이\s*아)|매매\s*시간|영업일이\s*아|휴장|장중이\s*아|접수\s*시간|시간외/;
+// 증거금·주문가능금액 부족
+const INSUFFICIENT_RE = /증거금|주문\s*가능\s*(금액|현금)|(예수금|잔고|금액|현금|잔액)\s*(이|가)?\s*부족|부족\s*(금액|증거금)/;
+
 function classifyOrderError(msg) {
   const s = String(msg || '');
   const code = /\((\d{5,7}):/.exec(s)?.[1]; // "[2000](571489:..." 의 571489
-  return (code && MARKET_CLOSED_CODES.has(code)) || MARKET_CLOSED_RE.test(s) ? 'market_closed' : 'rejected';
+  if ((code && MARKET_CLOSED_CODES.has(code)) || MARKET_CLOSED_RE.test(s)) return 'market_closed';
+  if (INSUFFICIENT_RE.test(s)) return 'insufficient';
+  return 'rejected';
 }
 
 module.exports = { MarketClock, krxSession, usSession, classifyOrderError };

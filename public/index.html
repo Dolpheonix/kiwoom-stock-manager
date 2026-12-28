@@ -208,6 +208,7 @@
   .kv span { color: var(--muted); } .kv b { font-weight: 600; text-align: right; }
   .kv .em { color: var(--text); font-size: 18px; }
   #cash-sched tr.move td { background: color-mix(in srgb, #f59e0b 9%, transparent); }
+  .cash-warn { font-size: 13px; color: var(--muted); margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line); line-height: 1.6; }
   .cash-note { font-size: 13px; color: var(--muted); margin: 10px 2px 0; line-height: 1.6; }
   .mkts { display: inline-flex; gap: 6px; flex-wrap: wrap; }
   .mk { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 10px; border-radius: 999px;
@@ -900,14 +901,20 @@ function renderCash(d, u) {
       ${row('D+1 추정예수금', won(kd.d1) + '원')}
       ${row('D+2 추정예수금', won(kd.d2) + '원')}
       ${row('출금가능금액', won(kd.withdrawable) + '원')}
-    </div></div>` : '<div class="card"><div class="label">원화</div><div class="code">조회 실패</div></div>';
+      ${kd.krwForUs ? row('미국주식 원화주문 설정', won(kd.krwForUs) + '원') : ''}
+    </div>${kd.krwForUs && kd.krwForUs > kd.orderable ? `<p class="cash-warn">원화 ${won(kd.krwForUs)}원이 미국 주식 원화주문용으로 잡혀 있어 국내 주식에는 쓸 수 없습니다. 국내 주식을 사려면 영웅문에서 해외주식 원화주문 설정을 풀어야 합니다.</p>` : ''}</div>` : '<div class="card"><div class="label">원화</div><div class="code">조회 실패</div></div>';
   const usdc = ud ? `<div class="card"><div class="label">달러 (미국주식)</div><div class="kv">
       ${row('주문가능금액', '$' + usd(ud.usdOrderable), true)}
       ${row('외화예수금', '$' + usd(ud.usd))}
+      ${ud.usdPendingBuy ? row('결제 예정 매수대금', '-$' + usd(ud.usdPendingBuy)) : ''}
+      ${ud.usdAfterSettle != null ? row('결제 후 달러 잔액', '$' + usd(ud.usdAfterSettle)) : ''}
       ${row('출금가능금액', '$' + usd(ud.usdWithdrawable))}
       ${st?.sellFxRate ? row('매도환율', usd(st.sellFxRate) + '원') : ''}
-      ${st?.krwOrderSet ? row('해외원화주문설정금', won(st.krwOrderSet) + '원') : ''}
-    </div></div>` : '<div class="card"><div class="label">달러</div><div class="code">조회 실패</div></div>';
+      ${st?.krwOrderSet ? row('원화주문 설정금', won(st.krwOrderSet) + '원') : ''}
+    </div>${ud.usdPendingBuy || st?.krwOrderSet ? `<p class="cash-warn">${[
+      ud.usdPendingBuy ? `달러 예수금 $${usd(ud.usd)} 중 $${usd(ud.usdPendingBuy)}는 이미 산 주식의 결제 대금으로 빠져나갈 돈이라 새 주문에 쓸 수 없습니다.` : '',
+      st?.krwOrderSet ? `주문가능금액에는 원화주문 설정금 ${won(st.krwOrderSet)}원을 달러로 환산한 금액이 포함됩니다.` : '',
+    ].filter(Boolean).join(' ')}</p>` : ''}</div>` : '<div class="card"><div class="label">달러</div><div class="code">조회 실패</div></div>';
 
   let sched = '';
   if (st?.days?.length) {

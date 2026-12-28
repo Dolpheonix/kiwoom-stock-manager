@@ -101,8 +101,14 @@ class OrderService {
       if (!held) throw new OrderError('보유하지 않은 종목은 매도할 수 없습니다.');
       if (held.sellableQty != null && o.qty > held.sellableQty) throw new OrderError(`매도 가능 수량(${held.sellableQty}주)보다 많습니다.`);
     } else {
+      // 주문가능금액을 넘으면 키움에 보내지 않음 (예수금 조회가 실패했으면 검사 생략)
       const cash = o.market === 'us' ? portfolio?.us?.deposit?.usdOrderable : portfolio?.domestic?.deposit?.orderable;
-      if (cash != null && amount > cash) warnings.push(`주문가능금액(${o.market === 'us' ? '$' + cash.toFixed(2) : won(cash) + '원'})보다 큽니다. 증권사에서 거절될 수 있습니다.`);
+      if (cash != null) {
+        const fmt = (v) => (o.market === 'us' ? '$' + v.toFixed(2) : won(v) + '원');
+        if (amount > cash) throw new OrderError(`주문가능금액이 부족합니다. 필요 ${fmt(amount)}, 주문가능 ${fmt(cash)}.${shortfallHint(o.market, portfolio)}`);
+        if (amount * (1 + FEE_MARGIN[o.market]) > cash) warnings.push(`수수료까지 더하면 주문가능금액(${fmt(cash)})을 넘을 수 있습니다. 증권사에서 거절될 수 있습니다.`);
+        if (o.market === 'dom' && o.priceType === 'market') warnings.push('국내 시장가 매수는 증권사가 상한가 기준으로 증거금을 잡아서, 주문가능금액이 넉넉하지 않으면 거절될 수 있습니다.');
+      }
     }
     if (o.priceType === 'market') warnings.push('시장가 주문은 현재가로 추정한 금액이며 실제 체결가는 다를 수 있습니다.');
     if (o.priceType === 'limit') {
@@ -145,6 +151,11 @@ class OrderService {
       let text = msg;
       if (reason === 'market_closed') text = `장 운영 시간이 아니어서 주문이 거절됐습니다.
 (키움 응답: ${msg})`;
+      else if (reason === 'insufficient') {
+        const pf = await this.d.getPortfolio().catch(() => null);
+        text = `주문가능금액(증거금)이 부족해서 거절됐습니다.${shortfallHint(o.market, pf)}
+(키움 응답: ${msg})`;
+      }
       else if (session && session.canOrder === false) text = `주문이 거절됐습니다. 지금은 ${o.market === 'us' ? '미국' : '국내'} ${session.label} 상태라 장 시간 때문일 수 있습니다.
 (키움 응답: ${msg})`;
       const err = new OrderError(text, 502);
@@ -406,5 +417,19 @@ const pickOrder = (o) => ({
   market: o.market, side: o.side, priceType: o.priceType, code: o.code, name: o.name, exchange: o.exchange,
   qty: o.qty, price: o.price, unitPrice: o.unitPrice, amount: o.amount, amountKrw: o.amountKrw,
 });
+
+// 수수료 여유분 (대략): 국내 0.015%, 미국 0.25%
+const FEE_MARGIN = { dom: 0.00015, us: 0.0025 };
+
+// 주문가능금액이 부족할 때, 돈이 있어 보이는데 못 쓰는 이유를 알려 줌
+function shortfallHint(market, p) {
+  if (market === 'dom') {
+    const krwForUs = p?.domestic?.deposit?.krwForUs || p?.us?.settlement?.krwOrderSet || 0;
+    return krwForUs > 0 ? ` 원화 ${won(krwForUs)}원은 미국 주식 원화주문용으로 설정돼 있어 국내 주식에는 쓸 수 없습니다. 영웅문에서 해외주식 원화주문 설정을 풀어야 합니다.` : '';
+  }
+  const d = p?.us?.deposit;
+  if (d?.usdPendingBuy > 0) return ` 달러 예수금 $${(d.usd || 0).toFixed(2)} 중 $${d.usdPendingBuy.toFixed(2)}는 이미 산 주식의 결제 대금으로 빠져나갈 예정입니다.`;
+  return '';
+}
 
 module.exports = { OrderService, OrderError };
