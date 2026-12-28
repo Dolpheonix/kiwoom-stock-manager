@@ -249,7 +249,9 @@ async function getUsPortfolio() {
   // 결제 예정분이 모두 빠진 뒤 남는 달러 (마지막 결제일 기준 외화예수금)
   if (deposit && settlement?.days?.length) {
     deposit.usdAfterSettle = settlement.days.at(-1).usdCash;
-    deposit.usdPendingBuy = settlement.days.filter((x) => x.day > 0).reduce((a, x) => a + x.usdBuy, 0);
+    // 앞으로 빠져나갈 순 결제대금 (매수 정산 − 매도 정산)
+    const net = settlement.days.filter((x) => x.day > 0).reduce((a, x) => a + x.usdSettle, 0);
+    deposit.usdPendingBuy = Math.round(Math.max(0, -net) * 100) / 100;
   }
 
   const holdings = (bal.result_list || []).map((h) => ({

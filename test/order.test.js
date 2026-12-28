@@ -350,7 +350,9 @@ test('주문가능금액 부족: 키움에 보내기 전에 막고, 못 쓰는 �
     us: { summary: { fxRate: 1400 }, holdings: [], deposit: { usd: 378.2, usdOrderable: 100, usdPendingBuy: 378.19 } },
   });
   await rejects(svc.preview(domBuy()), 400, /원화 593,053원은 미국 주식 원화주문용/);
-  await rejects(svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 1, price: 150 }), 400, /필요 \$150\.00, 주문가능 \$100\.00\. 달러 예수금 \$378\.20 중 \$378\.19는 이미 산 주식의 결제 대금/);
+  await rejects(svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 1, price: 150 }), 400, /필요 \$150\.00, 주문가능 \$100\.00\. 달러 예수금 \$378\.20 중 \$378\.19는 이미 거래한 주식의 결제 대금/);
+  svc.d.getPortfolio = async () => ({ us: { summary: { fxRate: 1400 }, holdings: [], deposit: { usd: 378.2, usdOrderable: 88.71, usdPendingBuy: 720.65 } } });
+  await rejects(svc.preview({ market: 'us', side: 'buy', priceType: 'limit', code: 'SPCX', qty: 1, price: 150 }), 400, /결제 대금 \$720\.65에 모두 쓰이고, 모자란 \$342\.45는 원화주문 설정금에서 충당/);
   assert.equal(calls.length, 0);
 
   // 예수금 조회가 실패했으면 막지 않음

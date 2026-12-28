@@ -418,6 +418,13 @@ const pickOrder = (o) => ({
   qty: o.qty, price: o.price, unitPrice: o.unitPrice, amount: o.amount, amountKrw: o.amountKrw,
 });
 
+// 결제 예정 대금 설명. 달러가 모자라면 원화주문 설정금에서 충당됨
+function usdPendingText(d) {
+  const usd = d.usd || 0, out = d.usdPendingBuy;
+  if (out <= usd) return `달러 예수금 $${usd.toFixed(2)} 중 $${out.toFixed(2)}는 이미 거래한 주식의 결제 대금으로 빠져나갈 예정입니다.`;
+  return `달러 예수금 $${usd.toFixed(2)}는 이미 거래한 주식의 결제 대금 $${out.toFixed(2)}에 모두 쓰이고, 모자란 $${(out - usd).toFixed(2)}는 원화주문 설정금에서 충당됩니다.`;
+}
+
 // 수수료 여유분 (대략): 국내 0.015%, 미국 0.25%
 const FEE_MARGIN = { dom: 0.00015, us: 0.0025 };
 
@@ -428,7 +435,7 @@ function shortfallHint(market, p) {
     return krwForUs > 0 ? ` 원화 ${won(krwForUs)}원은 미국 주식 원화주문용으로 설정돼 있어 국내 주식에는 쓸 수 없습니다. 영웅문에서 해외주식 원화주문 설정을 풀어야 합니다.` : '';
   }
   const d = p?.us?.deposit;
-  if (d?.usdPendingBuy > 0) return ` 달러 예수금 $${(d.usd || 0).toFixed(2)} 중 $${d.usdPendingBuy.toFixed(2)}는 이미 산 주식의 결제 대금으로 빠져나갈 예정입니다.`;
+  if (d?.usdPendingBuy > 0) return ` ${usdPendingText(d)}`;
   return '';
 }
 
