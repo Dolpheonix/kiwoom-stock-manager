@@ -8,6 +8,7 @@ const { createWebSearch } = require('./websearch');
 const { ChatAgent } = require('./chat');
 const { OrderService, OrderError } = require('./order');
 const { MarketClock } = require('./market');
+const { AutoTrader, AutoTradeError } = require('./autotrade');
 const fs = require('fs');
 const path = require('path');
 
@@ -857,6 +858,45 @@ async function handleOrder(req, res, url) {
   }
 }
 
+// ---------- 자동매매 (1단계: 모의 실행) ----------
+const autoTrader = new AutoTrader({ getQuote, getMarketStatus, isLocked: () => !!lockdown });
+const autoHits = [];
+
+async function handleAuto(req, res, url) {
+  const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  try {
+    if (req.method === 'GET') {
+      if (url.pathname === '/api/auto') return json(200, { ...autoTrader.status(), log: autoTrader.recentLog(50) });
+      return json(404, { error: '없는 주소입니다.' });
+    }
+    if (req.method !== 'POST') return json(405, { error: '허용되지 않은 메서드입니다.' });
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return json(403, { error: '허용되지 않은 요청입니다.' });
+    if (!/^application\/json/.test(req.headers['content-type'] || '')) return json(415, { error: 'JSON 요청만 받습니다.' });
+    const now = Date.now();
+    while (autoHits.length && now - autoHits[0] > 60_000) autoHits.shift();
+    if (autoHits.length >= 30) return json(429, { error: '요청이 너무 잦습니다. 잠시 후 다시 시도하세요.' });
+    autoHits.push(now);
+    let raw = '';
+    for await (const chunk of req) { raw += chunk; if (raw.length > 4000) return json(413, { error: '요청이 너무 큽니다.' }); }
+    let body;
+    try { body = JSON.parse(raw || '{}'); } catch { return json(400, { error: '잘못된 요청입니다.' }); }
+    switch (url.pathname) {
+      case '/api/auto/mode': return json(200, autoTrader.setMode(body.mode));
+      case '/api/auto/budget': return json(200, autoTrader.setBudget(body));
+      case '/api/auto/reset': return json(200, autoTrader.resetLedger(body));
+      case '/api/auto/rules': return json(200, await autoTrader.addRule(body));
+      case '/api/auto/rules/delete': return json(200, autoTrader.deleteRule(body));
+      case '/api/auto/resume': return json(200, autoTrader.resume());
+      case '/api/auto/tick': autoTrader.assertEnabled(); return json(200, await autoTrader.tick());
+      default: return json(404, { error: '없는 주소입니다.' });
+    }
+  } catch (e) {
+    if (!(e instanceof AutoTradeError)) console.error('[오류] 자동매매:', e.message);
+    return json(e.status || 500, { error: e.message });
+  }
+}
+
 // ---------- 챗봇 (DeepSeek / OpenAI) ----------
 // 키가 없으면 채팅 기능만 꺼지고 나머지는 그대로 동작한다.
 let chatAgent = null;
@@ -981,6 +1021,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify(data));
   }
   if (url.pathname.startsWith('/api/order/')) return handleOrder(req, res, url);
+  if (url.pathname === '/api/auto' || url.pathname.startsWith('/api/auto/')) return handleAuto(req, res, url);
 
   if (url.pathname === '/api/portfolio') {
     try {
@@ -1083,6 +1124,7 @@ let shuttingDown = false;
 async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
+  autoTrader.stop();
   const token = tokenCache.token;
   if (token && !lockdown) {
     try { await revokeToken(token, 3000); console.log(`[종료] ${signal}: 접근 토큰을 폐기했습니다.`); }
@@ -1098,6 +1140,8 @@ server.listen(PORT, HOST, () => {
   console.log(`키움 포트폴리오 대시보드: http://${IS_LOOPBACK ? 'localhost' : HOST}:${PORT}  (${MODE === 'mock' ? '모의투자' : '실전투자'})${DASH_PASSWORD ? ' · 비밀번호 사용' : ''}`);
   console.log(chatInfo.enabled ? `챗봇: ${chatInfo.provider} · ${chatInfo.model}${chatInfo.webSearch ? ` · 웹 검색 ${chatInfo.webSearch}` : ' · 웹 검색 없음'}` : '챗봇: 꺼짐 (' + chatInfo.reason + ')');
   console.log(orders.enabled ? `주문: 켜짐 (${orders.authMode === 'otp' ? 'OTP 인증' : 'PIN 인증'} · 1회 ${orders.maxKrw.toLocaleString()}원 · 하루 ${orders.dailyMaxKrw.toLocaleString()}원 한도, 기록 ${orders.logFile})` : '주문: 꺼짐');
+  console.log(autoTrader.enabled ? `자동매매: 켜짐 (모드 ${autoTrader.state.mode} · ${autoTrader.intervalMs / 1000}초마다 평가 · 기록 ${autoTrader.logPath})` : '자동매매: 꺼짐');
+  autoTrader.start();
   // 첫 검색이 느리지 않도록 종목 목록을 미리 받아 둠
   getMaster().then((items) => console.log(`종목 목록 ${items.length.toLocaleString()}개 준비됨`))
     .catch((e) => console.warn('[경고] 종목 목록 미리 받기 실패 (검색 시 다시 시도):', e.message));
