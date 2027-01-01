@@ -156,7 +156,7 @@ class OrderService {
         text = `주문가능금액(증거금)이 부족해서 거절됐습니다.${shortfallHint(o.market, pf)}
 (키움 응답: ${msg})`;
       }
-      else if (session && session.canOrder === false) text = `주문이 거절됐습니다. 지금은 ${o.market === 'us' ? '미국' : '국내'} ${session.label} 상태라 장 시간 때문일 수 있습니다.
+      else if (session && session.canOrder !== true) text = `주문이 거절됐습니다. 지금은 ${o.market === 'us' ? '미국' : '국내'} ${session.label} 상태라 장 시간 때문일 수 있습니다.
 (키움 응답: ${msg})`;
       const err = new OrderError(text, 502);
       err.reason = reason;

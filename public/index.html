@@ -250,6 +250,26 @@
   .auto-off { text-align: left; line-height: 1.7; }
   #auto-log td:first-child { width: 1%; color: var(--muted); }
   #auto-log td:last-child { text-align: left; }
+  /* ---------- 투자 가이드 ---------- */
+  .help { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line);
+          background: var(--card); color: var(--muted); font-size: 11px; font-weight: 600; text-decoration: none; align-self: center; }
+  .help:hover { color: var(--text); border-color: var(--muted); }
+  #guide-body article { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 24px; font-size: 15px; line-height: 1.75; word-break: keep-all; overflow-wrap: anywhere; }
+  #guide-body article > * { max-width: 760px; }
+  #guide-body h2 { margin: 0 0 8px; font-size: 20px; }
+  #guide-body h3 { margin: 28px 0 8px; font-size: 16px; }
+  #guide-body p { margin: 0 0 12px; }
+  #guide-body ul, #guide-body ol { margin: 0 0 12px; padding-left: 20px; } #guide-body li + li { margin-top: 4px; }
+  #guide-body a { color: var(--down); }
+  #guide-body dt { font-weight: 600; margin-top: 12px; } #guide-body dd { margin: 2px 0 0; }
+  #guide-body .box { background: color-mix(in srgb, #f59e0b 12%, transparent); border-radius: 10px; padding: 12px 14px; margin: 0 0 12px; }
+  #guide-body .gt { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; }
+  #guide-body th, #guide-body td { text-align: left; white-space: normal; cursor: default; padding: 9px 12px; vertical-align: top; min-width: 84px; }
+  #guide-body tbody th { font-size: 14px; }
+  #guide-body tr.main td { font-weight: 600; background: color-mix(in srgb, var(--line) 40%, transparent); }
+  #guide-body .now { margin-left: 6px; color: var(--up); white-space: nowrap; }
+  #guide-body .src { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); margin: 28px 0 0; padding-top: 12px; }
+  @media (max-width: 760px) { #guide-body article { padding: 18px 16px; } }
 </style>
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
@@ -265,6 +285,7 @@
     <a href="#search" data-view="search"><span class="ic">⌕</span>종목 검색<kbd>/</kbd></a>
     <a href="#orders" data-view="orders" hidden><span class="ic">⇄</span>주문 내역<span class="cnt" id="nav-orders"></span></a>
     <a href="#auto" data-view="auto"><span class="ic">⟳</span>자동매매<span class="cnt" id="nav-auto"></span></a>
+    <a href="#guide" data-view="guide"><span class="ic">?</span>투자 가이드</a>
     <a href="#" class="danger" id="lockdown-btn" title="키움 API 접근을 즉시 차단"><span class="ic">⛔</span>긴급 차단</a>
   </nav>
 
@@ -274,6 +295,7 @@
       <h1 id="page-title">자산 요약</h1>
       <div class="controls">
         <span class="mkts" id="mkts"></span>
+        <a class="help" href="#guide/hours" title="거래 시간 안내" aria-label="거래 시간 안내">?</a>
         <span id="updated"></span>
         <select id="auto" title="자동 새로고침">
           <option value="0">자동 갱신 끔</option>
@@ -289,7 +311,7 @@
       <section class="cards" id="cards"><div class="card"><div class="label">불러오는 중…</div></div></section>
       <h2>시장별 현황</h2>
       <section class="cards" id="market-cards"></section>
-      <h2>예수금 상세 <small>결제일 기준</small></h2>
+      <h2>예수금 상세 <small>결제일 기준</small><a class="help" href="#guide/cash" title="예수금과 주문가능금액 설명" aria-label="예수금과 주문가능금액 설명">?</a></h2>
       <div id="cash-detail"></div>
     </section>
 
@@ -362,6 +384,11 @@
         <h2>기록 <small>최근 50건</small></h2>
         <section class="table-card"><div class="table-scroll"><table id="auto-log"></table></div></section>
       </div>
+    </section>
+
+    <section class="view" data-view="guide" hidden>
+      <div class="tabs" id="guide-tabs"></div>
+      <div id="guide-body"><div class="empty">불러오는 중…</div></div>
     </section>
   </main>
 </div>
@@ -841,10 +868,12 @@ function renderRank() {
 }
 
 // ---------- LNB 메뉴 (주소 #hash로 화면 전환) ----------
-const VIEWS = { summary: '자산 요약', dom: '국내주식', us: '미국주식', watch: '관심종목', rank: '종목 순위', search: '종목 검색', orders: '주문 내역', auto: '자동매매' };
+const VIEWS = { summary: '자산 요약', dom: '국내주식', us: '미국주식', watch: '관심종목', rank: '종목 순위', search: '종목 검색', orders: '주문 내역', auto: '자동매매', guide: '투자 가이드' };
 let curView = null;
 function showView() {
-  const v = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'summary';
+  const [name, topic] = location.hash.slice(1).split('/'); // '#guide/cash' → 가이드의 cash 주제
+  const v = Object.hasOwn(VIEWS, name) ? name : 'summary';
+  if (v === 'guide') showGuide(topic);
   if (v === curView) return;
   curView = v;
   document.querySelectorAll('.view').forEach((el) => { el.hidden = el.dataset.view !== v; });
@@ -858,6 +887,33 @@ function showView() {
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', showView);
+
+// 투자 가이드: 본문은 guide.html 에 있고 메뉴를 처음 열 때 한 번만 불러온다
+let guideLoad = null;
+async function showGuide(topic) {
+  const body = document.getElementById('guide-body');
+  const tabs = document.getElementById('guide-tabs');
+  try {
+    guideLoad ||= fetch('/guide.html').then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      body.innerHTML = await res.text();
+      // 미국 거래 시간 표: 지금 적용되는 쪽(겨울/서머타임) 표시
+      const tz = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', timeZoneName: 'short' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName').value;
+      body.querySelector(`#guide-us-hours [data-dst="${tz === 'EDT' ? 1 : 0}"]`)?.insertAdjacentHTML('beforeend', '<span class="now">지금 적용</span>');
+    });
+    await guideLoad;
+  } catch (e) {
+    guideLoad = null; // 다음에 열 때 다시 시도
+    body.innerHTML = `<div class="error">가이드를 불러오지 못했습니다: ${esc(e.message)}</div>`;
+    return;
+  }
+  const arts = [...body.querySelectorAll('article')];
+  const cur = arts.find((a) => a.dataset.topic === topic) || arts[0];
+  arts.forEach((a) => { a.hidden = a !== cur; });
+  tabs.innerHTML = arts.map((a) => `<button data-topic="${esc(a.dataset.topic)}" class="${a === cur ? 'on' : ''}">${esc(a.dataset.title)}</button>`).join('');
+  tabs.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { location.hash = `guide/${b.dataset.topic}`; }));
+  window.scrollTo(0, 0);
+}
 
 function switchRank(tab, by, page) {
   if (openChart?.table === 'rank') { openChart = null; if (chartObj) { chartObj.remove(); chartObj = null; } }
@@ -1119,7 +1175,7 @@ function renderMarket() {
   if (!mktStatus || mktStatus.error) { el.innerHTML = ''; return; }
   el.innerHTML = [['국내', mktStatus.krx], ['미국', mktStatus.us]].map(([name, s]) => {
     const cls = s.regular || s.state === 'pre' && s.market === 'dom' ? 'on' : s.open ? 'ext' : '';
-    const title = [s.note, s.canOrder === true ? '주문 가능 시간' : s.canOrder === null ? '주문 가능 여부는 증권사 설정에 따름' : '주문 불가 시간', '시간표 기준 (조기 폐장·임시 휴장 미반영)'].filter(Boolean).join('\n');
+    const title = [s.note, s.canOrder === true ? '주문 가능 시간' : s.canOrder === null ? '주문 접수 여부 확인 안 됨' : '주문 불가 시간', '시간표 기준 (조기 폐장·임시 휴장 미반영)'].filter(Boolean).join('\n');
     return `<span class="mk ${cls}" title="${esc(title)}">${name} <b>${esc(s.label)}</b>${s.next ? ` · ${esc(s.next.label)} ${untilText(s.next.at)}` : ''}</span>`;
   }).join('');
 }
