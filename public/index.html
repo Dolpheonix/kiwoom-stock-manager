@@ -435,7 +435,7 @@ const chgCell = (h, f) => `<span class="${cls(h.change)}">${sign(h.change)}${f(h
 const WATCH_TABLES = {
   dom: {
     market: 'dom',
-    sort: { key: 'changeRate', dir: -1 },
+    sort: { key: 'name', dir: 1 },
     cols: [
       ['name', '종목', (h) => `<div class="name">${esc(h.name || h.code)}${heldTag(h)}</div>${sub(esc(h.code))}`],
       ['curPrice', '현재가', (h) => won(h.curPrice)],
@@ -447,7 +447,7 @@ const WATCH_TABLES = {
   },
   us: {
     market: 'us',
-    sort: { key: 'changeRate', dir: -1 },
+    sort: { key: 'code', dir: 1 },
     cols: [
       ['code', '종목', (h) => `<div class="name">${esc(h.code)}${heldTag(h)}</div>${sub(esc([h.name, { ND: 'NASDAQ', NY: 'NYSE', NA: 'AMEX' }[h.exchange]].filter(Boolean).join(' · ')))}`],
       ['curPrice', '현재가($)', (h) => usd(h.curPrice)],
