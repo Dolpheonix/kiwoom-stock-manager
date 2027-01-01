@@ -66,6 +66,19 @@ test('꺼져 있으면 모든 주문 API 가 403', async () => {
   await rejects(svc.cancel({ ordNo: '1', code: PIN }), 403);
 });
 
+test('지난 주문: 날짜별로 묶어 최신순, 실패·다른 모드·오늘 주문 제외', () => {
+  const { svc } = makeService();
+  const at = (days, h = 0) => new Date(Date.now() - days * 86400_000 + h * 60_000).toISOString();
+  const row = (ts, over = {}) => svc.log({ ts, type: 'order', mode: 'real', ok: true, market: 'dom', code: '005930', side: 'buy', priceType: 'limit', qty: 1, price: 100, ordNo: '1', ...over });
+  row(at(5)); // 같은 번호 '1' 이 다른 날 다시 쓰임
+  row(at(3)); row(at(3, 1), { type: 'modify', origOrdNo: '1', ordNo: '2', price: 90 }); row(at(3, 2), { type: 'cancel', origOrdNo: '2', ordNo: '3' });
+  row(at(2), { ok: false, ordNo: undefined }); row(at(2), { mode: 'mock' }); row(at(0));
+  const list = svc.pastOrders();
+  assert.deepEqual(list.map((x) => [x.ordNo, x.price, x.cancelled]), [['1', 90, true], ['1', 100, false]]);
+  assert.ok(list[0].ts > list[1].ts);
+  assert.equal(svc.pastOrders(1).length, 1);
+});
+
 // ---------- 입력 검증 ----------
 test('입력 검증', async () => {
   const { svc } = makeService();

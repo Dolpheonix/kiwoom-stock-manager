@@ -195,8 +195,21 @@ class OrderService {
   }
 
   // 오늘(한국 시간) 이 앱에서 낸 주문 목록 (최신순). 정정했다면 currentOrdNo·price 가 바뀐 값
-  todayOrders() {
-    const rows = this.todayRows();
+  todayOrders() { return this.ordersOf(this.todayRows()); }
+
+  // 지난 날짜에 이 앱에서 접수된 주문 (최신순). 주문번호는 날마다 다시 쓰이므로 하루씩 따로 묶는다
+  pastOrders(limit = Infinity) {
+    const today = kstDate(new Date()), days = new Map();
+    for (const x of this.readLog()) {
+      const day = kstDate(new Date(x.ts));
+      if (x.mode !== this.mode || day >= today) continue;
+      if (!days.has(day)) days.set(day, []);
+      days.get(day).push(x);
+    }
+    return [...days.values()].reverse().flatMap((rows) => this.ordersOf(rows)).filter((x) => x.ok).slice(0, limit);
+  }
+
+  ordersOf(rows) {
     const cancelled = new Set(rows.filter((x) => x.type === 'cancel' && x.ok).map((x) => x.origOrdNo));
     const modifies = rows.filter((x) => x.type === 'modify' && x.ok);
     return rows.filter((x) => x.type === 'order').map((x) => {

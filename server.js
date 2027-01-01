@@ -7,6 +7,7 @@ const { createProvider } = require('./llm');
 const { createWebSearch } = require('./websearch');
 const { ChatAgent } = require('./chat');
 const { OrderService, OrderError } = require('./order');
+const { MemoStore, MemoError } = require('./memo');
 const { MarketClock } = require('./market');
 const { AutoTrader, AutoTradeError } = require('./autotrade');
 const fs = require('fs');
@@ -820,8 +821,9 @@ async function handleOrder(req, res, url) {
       if (url.pathname === '/api/order/today') {
         if (!orders.enabled) return json(200, { items: [], others: [] });
         const r = await orders.todayWithStatus({ fresh: url.searchParams.get('fresh') === '1' });
-        return json(200, { items: r.orders, others: r.others, errors: r.errors });
+        return json(200, { ...attachMemos(r), errors: r.errors });
       }
+      if (url.pathname === '/api/order/past') return json(200, { items: attachMemos({ orders: orders.enabled ? orders.pastOrders(100) : [], others: [] }).items });
       return json(404, { error: '없는 주소입니다.' });
     }
     if (req.method !== 'POST') return json(405, { error: '허용되지 않은 메서드입니다.' });
@@ -843,6 +845,14 @@ async function handleOrder(req, res, url) {
     if (url.pathname === '/api/order/place') {
       const r = await orders.place(body, meta);
       pfCache = { at: 0, data: null }; // 잔고가 바뀌었을 수 있음
+      // 메모는 주문이 접수된 뒤에 저장. 실패해도 주문 결과는 그대로 알림
+      try {
+        const row = orders.todayOrders().find((x) => x.ok && x.market === r.order.market && x.ordNo === r.ordNo);
+        r.memo = memos.addForPlacedOrder({ ...r.order, ordNo: r.ordNo, orderTs: row?.ts }, body.memo);
+      } catch (e) {
+        console.error('[오류] 메모 저장:', e.message);
+        r.memoError = '주문은 접수됐지만 메모를 저장하지 못했습니다.';
+      }
       return json(200, r);
     }
     if (url.pathname === '/api/order/cancel') return json(200, await orders.cancel(body, meta));
@@ -855,6 +865,68 @@ async function handleOrder(req, res, url) {
   } catch (e) {
     if (!(e instanceof OrderError)) console.error('[오류] 주문:', e.message);
     return json(e.status || 500, { error: e.message });
+  }
+}
+
+// ---------- 매매 메모 ----------
+const memos = new MemoStore({ mode: MODE });
+const memoHits = [];
+
+// 오늘 주문 목록에 메모 붙이기. 메모를 못 읽어도 주문 내역은 보여 준다
+function attachMemos({ orders: own, others }) {
+  try {
+    return { items: memos.attach(own.map((o) => ({ ...o, orderTs: o.ts }))), others: memos.attach(others) };
+  } catch (e) {
+    console.error('[오류] 메모 읽기:', e.message);
+    return { items: own, others };
+  }
+}
+
+// 취소한 주문의 메모인지 표시 (일부 체결 뒤 취소했을 수도 있어 메모는 그대로 보여 줌)
+function markCancelled(list) {
+  const cancels = orders.readLog().filter((x) => x.type === 'cancel' && x.ok && x.mode === MODE);
+  return list.map((m) => ({ ...m, cancelled: !!m.orderTs && cancels.some((c) => c.market === m.market && c.code === m.code && c.rootOrdNo === m.ordNo
+    && c.ts >= m.orderTs && new Date(c.ts) - new Date(m.orderTs) < 24 * 3600_000) }));
+}
+
+// 주문을 번호로 찾아 가격·수량을 서버가 채움. orderTs 를 주면 지난 주문까지 찾고, 이 앱 주문이 아니면 오늘 영웅문 등에서 낸 주문을 찾음
+async function findOrderForMemo({ market, ordNo: no, orderTs }) {
+  const ordNo = String(no);
+  const own = (orderTs ? [...orders.todayOrders(), ...orders.pastOrders()] : orders.todayOrders())
+    .find((x) => x.ok && x.market === market && x.chain.includes(ordNo) && (!orderTs || x.ts === orderTs));
+  if (own) return { ...own, orderTs: own.ts };
+  const o = orders.enabled && !orderTs ? (await orders.todayWithStatus()).others.find((x) => x.market === market && x.ordNo === ordNo) : null;
+  if (!o) throw new MemoError('주문을 찾을 수 없습니다. 종목 메모로 남겨 주세요.', 404);
+  return { ...o, priceType: undefined, price: o.orderPrice || o.fillPrice, qty: o.ordQty };
+}
+
+async function handleMemos(req, res, url) {
+  const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  try {
+    if (req.method === 'GET') {
+      if (url.pathname !== '/api/memos') return json(404, { error: '없는 주소입니다.' });
+      return json(200, { items: markCancelled(memos.forStock(url.searchParams.get('market'), url.searchParams.get('code'))) });
+    }
+    if (req.method !== 'POST') return json(405, { error: '허용되지 않은 메서드입니다.' });
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return json(403, { error: '허용되지 않은 요청입니다.' });
+    if (!/^application\/json/.test(req.headers['content-type'] || '')) return json(415, { error: 'JSON 요청만 받습니다.' });
+    const now = Date.now();
+    while (memoHits.length && now - memoHits[0] > 60_000) memoHits.shift();
+    if (memoHits.length >= 30) return json(429, { error: '요청이 너무 잦습니다. 잠시 후 다시 시도하세요.' });
+    memoHits.push(now);
+    let raw = '';
+    for await (const chunk of req) { raw += chunk; if (raw.length > 4000) return json(413, { error: '요청이 너무 큽니다.' }); }
+    let body;
+    try { body = JSON.parse(raw); } catch {}
+    if (!body || typeof body !== 'object') return json(400, { error: '잘못된 요청입니다.' });
+    if (url.pathname === '/api/memos/note') return json(200, memos.addNote(body));
+    if (url.pathname === '/api/memos/edit') return json(200, memos.edit(body));
+    if (url.pathname !== '/api/memos') return json(404, { error: '없는 주소입니다.' });
+    return json(200, body.ordNo ? memos.addForOrder(await findOrderForMemo(body), body.memo) : memos.addManual(body));
+  } catch (e) {
+    if (!(e instanceof MemoError)) console.error('[오류] 메모:', e.message);
+    return json(e.status || 500, { error: e instanceof MemoError ? e.message : '메모를 처리하지 못했습니다: ' + e.message });
   }
 }
 
@@ -1021,6 +1093,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify(data));
   }
   if (url.pathname.startsWith('/api/order/')) return handleOrder(req, res, url);
+  if (url.pathname === '/api/memos' || url.pathname.startsWith('/api/memos/')) return handleMemos(req, res, url);
   if (url.pathname === '/api/auto' || url.pathname.startsWith('/api/auto/')) return handleAuto(req, res, url);
 
   if (url.pathname === '/api/portfolio') {
