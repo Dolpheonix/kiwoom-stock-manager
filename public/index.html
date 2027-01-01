@@ -237,7 +237,7 @@
   #orders td .cx { padding: 4px 10px; font-size: 12px; background: var(--bg); color: var(--text); border: 1px solid var(--line); }
   .auto-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   .auto-bar small { color: var(--muted); font-size: 13px; }
-  .auto-bar .ghost, .auto-wallet .ghost, #auto-rules td .del { background: var(--bg); color: var(--text); border: 1px solid var(--line); }
+  .auto-bar .ghost, .auto-wallet .ghost, #guide-body .ghost, #auto-rules td .del { background: var(--bg); color: var(--text); border: 1px solid var(--line); }
   #auto-rules td .del { padding: 4px 10px; font-size: 12px; }
   .auto-wallet .kv { margin-bottom: 12px; }
   .auto-wallet .set { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -255,7 +255,7 @@
   .help { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line);
           background: var(--card); color: var(--muted); font-size: 11px; font-weight: 600; text-decoration: none; align-self: center; }
   .help:hover { color: var(--text); border-color: var(--muted); }
-  #guide-groups { margin-bottom: 10px; } #guide-groups:empty { display: none; }
+  #guide-groups { margin-bottom: 10px; max-width: 100%; overflow-x: auto; } #guide-groups button { white-space: nowrap; flex: none; } #guide-groups:empty { display: none; }
   #guide-body article { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 24px; font-size: 15px; line-height: 1.75; word-break: keep-all; overflow-wrap: anywhere; }
   #guide-body article > * { max-width: 760px; }
   #guide-body h2 { margin: 0 0 8px; font-size: 20px; }
@@ -275,9 +275,12 @@
   #guide-body .fig line, #guide-body .fig polyline { stroke-width: 2; fill: none; } #guide-body .fig .up * { stroke: var(--up); fill: var(--up); } #guide-body .fig .down * { stroke: var(--down); fill: var(--down); }
   #guide-body .fig .ln { stroke: var(--text); stroke-linejoin: round; } #guide-body .fig .lv { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 5; }
   #guide-body .fig text { fill: var(--muted); font-size: 14px; } #guide-body .fig text.b { fill: var(--text); font-weight: 600; }
+  #guide-body .chk label { display: flex; gap: 10px; align-items: flex-start; padding: 5px 0; cursor: pointer; } #guide-body .chk input { width: 17px; height: 17px; margin: 5px 0 0; flex: none; accent-color: var(--accent); } #guide-body .chk label:has(:checked) { color: var(--muted); } #guide-body .chk button { margin-top: 16px; }
+  #glossary-q { width: 100%; padding: 10px 12px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; } #glossary-none { margin-top: 12px; }
+  #glossary > div:not([hidden]) { display: grid; grid-template-columns: 150px 1fr; gap: 0 12px; padding: 7px 0; border-bottom: 1px solid var(--line); } #glossary dt, #glossary dd { margin: 0; }
   #guide-body .sw { display: inline-block; width: 16px; height: 3px; vertical-align: middle; margin-right: 6px; }
   #guide-body .src { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); margin: 28px 0 0; padding-top: 12px; }
-  @media (max-width: 760px) { #guide-body article { padding: 18px 16px; } }
+  @media (max-width: 760px) { #guide-body article { padding: 18px 16px; } #guide-groups button { padding: 5px 8px; } #glossary > div:not([hidden]) { grid-template-columns: 1fr; } }
 </style>
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
@@ -370,7 +373,7 @@
         <div class="auto-bar">
           <div class="seg" id="auto-mode"><button data-mode="off">꺼짐</button><button data-mode="paper">모의 실행</button><button disabled title="모의 실행 기록을 확인한 뒤 2단계에서 추가합니다">실전 (2단계)</button></div>
           <small id="auto-tick"></small>
-          <button class="ghost" id="auto-run" title="정규장일 때만 규칙을 평가합니다">지금 평가</button>
+          <button class="ghost" id="auto-run" title="정규장일 때만 규칙을 평가합니다">지금 평가</button><a class="help" href="#guide/autolimit" title="자동매매의 한계 설명" aria-label="자동매매의 한계 설명">?</a>
         </div>
         <div class="lock-banner halt-banner" id="auto-halt" hidden></div>
         <p class="orders-note" id="auto-note"></p>
@@ -912,6 +915,14 @@ async function showGuide(topic) {
       // 미국 거래 시간 표: 지금 적용되는 쪽(겨울/서머타임) 표시
       const tz = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', timeZoneName: 'short' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName').value;
       body.querySelector(`#guide-us-hours [data-dst="${tz === 'EDT' ? 1 : 0}"]`)?.insertAdjacentHTML('beforeend', '<span class="now">지금 적용</span>');
+      // 용어 사전 검색: 용어, 다른 이름(data-k), 뜻에서 띄어쓰기와 대소문자를 무시하고 찾는다
+      const norm = (t) => t.toLowerCase().replace(/\s+/g, '');
+      const terms = [...body.querySelectorAll('#glossary > div')].map((el) => ({ el, text: norm(`${el.dataset.k} ${el.querySelector('dt').textContent} ${el.querySelector('dd').firstChild.textContent}`) }));
+      body.querySelector('#glossary-q')?.addEventListener('input', (e) => {
+        const q = norm(e.target.value);
+        terms.forEach((t) => { t.el.hidden = !t.text.includes(q); });
+        body.querySelector('#glossary-none').hidden = terms.some((t) => !t.el.hidden);
+      });
     });
     await guideLoad;
   } catch (e) {
