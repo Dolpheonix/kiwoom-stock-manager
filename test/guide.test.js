@@ -11,7 +11,10 @@ test('가이드 주제와 링크', () => {
   const index = read('index.html');
   const articles = guide.split('<article ').slice(1);
   const topics = articles.map((a) => /data-topic="(\w+)"/.exec(a)[1]);
-  assert.deepEqual(topics, ['order', 'hours', 'cash', 'cost', 'fx', 'etf', 'metrics', 'statements', 'earnings', 'chart', 'trend']);
+  assert.deepEqual(topics, ['order', 'hours', 'etf', 'cash', 'cost', 'fx', 'metrics', 'statements', 'earnings', 'chart', 'trend', 'split', 'exit', 'averaging', 'mind']);
+  // 같은 묶음끼리 이어져 있어야 위쪽 묶음 버튼이 한 번씩만 나온다
+  const groups = articles.map((a) => /data-group="([^"]+)"/.exec(a)[1]);
+  assert.deepEqual(groups.filter((g, i) => g !== groups[i - 1]), ['기초', '돈', '종목', '차트', '위험 관리']);
   for (const [, t] of (index + guide).matchAll(/href="#guide\/(\w+)"/g)) assert.ok(topics.includes(t), `없는 주제: ${t}`);
   for (const a of articles) {
     assert.match(a, /data-title="[^"]+"/);

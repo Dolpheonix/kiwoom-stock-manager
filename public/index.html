@@ -255,6 +255,7 @@
   .help { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line);
           background: var(--card); color: var(--muted); font-size: 11px; font-weight: 600; text-decoration: none; align-self: center; }
   .help:hover { color: var(--text); border-color: var(--muted); }
+  #guide-groups { margin-bottom: 10px; } #guide-groups:empty { display: none; }
   #guide-body article { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 24px; font-size: 15px; line-height: 1.75; word-break: keep-all; overflow-wrap: anywhere; }
   #guide-body article > * { max-width: 760px; }
   #guide-body h2 { margin: 0 0 8px; font-size: 20px; }
@@ -323,12 +324,12 @@
     </section>
 
     <section class="view" data-view="dom" hidden>
-      <h2><small id="dom-sum"></small> <span class="hint">· 종목을 누르면 차트가 열립니다</span></h2>
+      <h2><small id="dom-sum"></small> <span class="hint">· 종목을 누르면 차트가 열립니다 · 비중 보는 법</span><a class="help" href="#guide/split" title="분산과 비중 설명" aria-label="분산과 비중 설명">?</a></h2>
       <section class="table-card"><div class="table-scroll"><table id="dom"></table></div></section>
     </section>
 
     <section class="view" data-view="us" hidden>
-      <h2><small id="us-sum"></small> <span class="hint">· 종목을 누르면 차트가 열립니다</span></h2>
+      <h2><small id="us-sum"></small> <span class="hint">· 종목을 누르면 차트가 열립니다 · 비중 보는 법</span><a class="help" href="#guide/split" title="분산과 비중 설명" aria-label="분산과 비중 설명">?</a></h2>
       <section class="table-card"><div class="table-scroll"><table id="us"></table></div></section>
     </section>
 
@@ -376,7 +377,7 @@
         <div class="cash-grid" id="auto-wallets"></div>
         <h2>보유 <small>자동매매가 산 종목만 · 계좌의 다른 보유 종목은 건드리지 않습니다</small></h2>
         <section class="table-card"><div class="table-scroll"><table id="auto-pos"></table></div></section>
-        <h2>조건 규칙 <small>조건을 만족하면 한 번 실행되고 끝납니다</small></h2>
+        <h2>조건 규칙 <small>조건을 만족하면 한 번 실행되고 끝납니다</small><a class="help" href="#guide/exit" title="손절과 익절 설명" aria-label="손절과 익절 설명">?</a></h2>
         <form class="auto-form" id="auto-form" autocomplete="off">
           <select name="market"><option value="us">미국</option><option value="dom">국내</option></select>
           <input name="code" placeholder="종목코드 (예: AAPL, 005930)" spellcheck="false">
@@ -394,6 +395,7 @@
     </section>
 
     <section class="view" data-view="guide" hidden>
+      <div class="seg" id="guide-groups"></div>
       <div class="tabs" id="guide-tabs"></div>
       <div id="guide-body"><div class="empty">불러오는 중…</div></div>
     </section>
@@ -901,6 +903,7 @@ window.addEventListener('hashchange', showView);
 let guideLoad = null;
 async function showGuide(topic) {
   const body = document.getElementById('guide-body');
+  const groups = document.getElementById('guide-groups');
   const tabs = document.getElementById('guide-tabs');
   try {
     guideLoad ||= fetch('/guide.html').then(async (res) => {
@@ -919,8 +922,13 @@ async function showGuide(topic) {
   const arts = [...body.querySelectorAll('article')];
   const cur = arts.find((a) => a.dataset.topic === topic) || arts[0];
   arts.forEach((a) => { a.hidden = a !== cur; });
-  tabs.innerHTML = arts.map((a) => `<button data-topic="${esc(a.dataset.topic)}" class="${a === cur ? 'on' : ''}">${esc(a.dataset.title)}</button>`).join('');
-  tabs.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { location.hash = `guide/${b.dataset.topic}`; }));
+  // 위: 묶음(누르면 그 묶음의 첫 주제), 아래: 지금 묶음의 주제
+  const group = cur.dataset.group;
+  const firsts = arts.filter((a, i) => a.dataset.group !== arts[i - 1]?.dataset.group);
+  const btn = (a, label, on) => `<button data-topic="${esc(a.dataset.topic)}" class="${on ? 'on' : ''}">${esc(label)}</button>`;
+  groups.innerHTML = firsts.map((a) => btn(a, a.dataset.group, a.dataset.group === group)).join('');
+  tabs.innerHTML = arts.filter((a) => a.dataset.group === group).map((a) => btn(a, a.dataset.title, a === cur)).join('');
+  [groups, tabs].forEach((el) => el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { location.hash = `guide/${b.dataset.topic}`; })));
   window.scrollTo(0, 0);
 }
 
