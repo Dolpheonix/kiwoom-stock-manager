@@ -1002,7 +1002,8 @@ try {
   const provider = createProvider();
   if (provider) {
     const webSearch = createWebSearch();
-    chatAgent = new ChatAgent({ provider, webSearch, getPortfolio: getPortfolioCached, getMarketStatus, searchStocks, getQuote, getChart, getRankingPage, getWatchlist });
+    chatAgent = new ChatAgent({ provider, webSearch, getPortfolio: getPortfolioCached, getMarketStatus, searchStocks, getQuote, getChart, getRankingPage, getWatchlist,
+      getMemos: async () => markCancelled(journal.memosByDay()), getTrades: (page) => journal.trades(page) });
     chatInfo = { enabled: true, provider: provider.name, model: provider.model, webSearch: webSearch?.name || null };
   }
 } catch (e) {

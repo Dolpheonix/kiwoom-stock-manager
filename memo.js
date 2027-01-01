@@ -4,7 +4,7 @@
 //  - 파일에는 추가만 한다: 고치면(edit) 새 내용을 쌓고 화면에는 마지막 내용과 고친 날을 보여 준다. 이전 내용은 파일에 남는다
 //  - 주문과 함께 쓴 메모는 주문이 접수된 뒤에 저장한다. 메모가 잘못됐거나 저장에 실패해도 주문을 막지 않는다
 //  - 주문번호는 날마다 다시 쓰이므로 주문 시각(orderTs, 밖에서 낸 주문은 주문일 orderDate)도 맞아야 같은 주문으로 본다
-//  - 챗봇에는 메모를 넘기지 않는다 (외부 LLM 으로 전송되므로)
+//  - 챗봇은 메모를 읽기만 한다. 메모를 묻는 질문이면 내용이 외부 LLM 으로 전송된다
 
 const fs = require('fs');
 const path = require('path');
@@ -165,4 +165,4 @@ function isSameOrder(memo, o) {
   return Math.abs(new Date(tradeDay(memo)) - new Date(day)) <= DAY_MS;
 }
 
-module.exports = { MemoStore, MemoError, TAGS, tradeDay, normNo };
+module.exports = { MemoStore, MemoError, TAGS, tradeDay, kstDay, normNo };

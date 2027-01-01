@@ -110,7 +110,7 @@ ORDER_DAILY_MAX_KRW=3000000      # 하루 누적 한도 (기본 300만 원)
 - **주문 내역**의 메모 칸에서 나중에 새로 쓰거나 고칠 수 있습니다. 오늘 주문과 지난 주문 모두 영웅문 등에서 낸 것까지 나옵니다. 지난 주문은 체결 결과와 함께 3개월씩 넘겨 봅니다.
 - 차트나 종목 검색 상세의 **메모** 버튼으로 그 종목의 메모를 모두 보고, 예전 거래도 거래일·가격·수량과 함께 직접 쓸 수 있습니다. 주문 기능이 꺼져 있어도 됩니다.
 - 저장한 메모는 고치거나 덧붙일 수 있습니다(지우기는 없음). 고치면 고친 날이 표시되고, 이전 내용은 화면에는 나오지 않지만 파일에 남습니다.
-- 키움 API에는 메모 기능이 없어 `data/memos.jsonl`(서버는 `/var/lib/stock-manager/memos.jsonl`)에 저장하며, 영웅문에는 나오지 않습니다. 메모를 AI 챗봇에 보내지 않습니다.
+- 키움 API에는 메모 기능이 없어 `data/memos.jsonl`(서버는 `/var/lib/stock-manager/memos.jsonl`)에 저장하며, 영웅문에는 나오지 않습니다. AI 챗봇에 메모나 지난 매매를 물으면 **메모 내용이 DeepSeek/OpenAI 서버로 전송됩니다**.
 
 ### 매매 일지
 
@@ -196,18 +196,19 @@ Google Authenticator, Microsoft Authenticator 같은 OTP 앱(TOTP, 30초·6자�
 
 ## AI 챗봇
 
-모든 화면 오른쪽 아래의 **AI** 버튼을 누르면 채팅 창이 열립니다. 계좌, 시세, 차트, 순위, 관심종목을 직접 조회해서 답합니다. 예: "내 포트폴리오 요약해줘", "이 종목 최근 추세 어때?", "오늘 코스닥 거래대금 상위 알려줘".
+모든 화면 오른쪽 아래의 **AI** 버튼을 누르면 채팅 창이 열립니다. 계좌, 시세, 차트, 순위, 관심종목, 매매 메모, 판 거래를 직접 조회해서 답합니다. 예: "내 포트폴리오 요약해줘", "이 종목 최근 추세 어때?", "오늘 코스닥 거래대금 상위 알려줘", "이 종목 내가 왜 샀지?", "최근에 판 것들 계획대로 팔았어?".
 
 - `.env`에 `DEEPSEEK_API_KEY` 또는 `OPENAI_API_KEY`를 넣으면 켜집니다. 둘 다 있으면 `CHAT_PROVIDER`로 고르고, 모델은 `CHAT_MODEL`로 바꿉니다(기본 `deepseek-chat`, `gpt-5-mini`). OpenAI 추론 강도는 `CHAT_REASONING_EFFORT`로 정하며, 도구와 추론을 함께 쓰지 못하는 모델은 자동으로 추론을 끄고 다시 요청합니다.
 - `TAVILY_API_KEY` 또는 `BRAVE_API_KEY`를 넣으면 웹 검색(뉴스 등)도 씁니다. DeepSeek API에는 검색 기능이 없어서 별도 검색 API를 도구로 붙였습니다.
 - 질문할 때마다 계좌 요약(보유 종목, 금액, 손익, 예수금)과 지금 보는 화면(메뉴, 열어 둔 종목)이 함께 전송됩니다. 그래서 "이 종목"이라고만 해도 알아듣습니다. **계좌 정보가 DeepSeek/OpenAI 서버로 전송된다는 점**을 알고 쓰세요.
+- 매매 메모와 확정 손익은 질문에 필요할 때만 조회해 보냅니다. 메모는 읽기만 하고 쓰거나 고치지 못합니다.
 - 챗봇은 조회만 할 수 있습니다. 주문 기능은 도구로 주지 않았고, 주문은 화면의 매수/매도 버튼으로만 할 수 있습니다.
 - 한 질문에서 도구는 최대 8번, 질문은 1분에 15번, 동시에 2개까지로 제한했습니다. 대화 내용은 서버에 저장하지 않고 브라우저 탭(sessionStorage)에만 남습니다.
 
 구성:
 - `llm.js`: OpenAI Chat Completions 호환 공급자 클래스. `ChatProvider`를 바탕으로 `DeepSeekProvider`와 `OpenAIProvider`가 요청 옵션 차이만 바꿉니다. 외부 패키지 없이 스트리밍을 처리합니다.
 - `websearch.js`: 웹 검색 클래스 (`TavilySearch`, `BraveSearch`)
-- `chat.js`: 시스템 프롬프트, 조회 도구(`search_stock`, `get_quote`, `get_chart_summary`, `get_ranking`, `get_watchlist`, `web_search`), 도구 호출 루프
+- `chat.js`: 시스템 프롬프트, 조회 도구(`search_stock`, `get_quote`, `get_chart_summary`, `get_ranking`, `get_watchlist`, `get_trade_memos`, `get_closed_trades`, `web_search`), 도구 호출 루프
 - `server.js`의 `/api/chat`: 답변을 SSE로 흘려 보냅니다.
 
 ## 테스트

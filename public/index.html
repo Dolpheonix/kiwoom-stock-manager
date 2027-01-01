@@ -2015,11 +2015,11 @@ function md(src) {
 
 function renderChat() {
   if (!chatMsgs.length) {
-    const chips = ['내 포트폴리오 요약해줘', '이 종목 최근 추세 어때?', '오늘 코스닥 거래대금 상위 알려줘', '수익률 제일 나쁜 종목은?'];
+    const chips = ['내 포트폴리오 요약해줘', '이 종목 최근 추세 어때?', '오늘 코스닥 거래대금 상위 알려줘', '수익률 제일 나쁜 종목은?', '보유 종목 산 이유 정리해줘'];
     if (chatInfo?.webSearch) chips.push('보유 종목 관련 최근 뉴스 찾아줘');
     chatLog.innerHTML = chatInfo && !chatInfo.enabled
       ? `<div class="chat-empty">${esc(chatInfo.reason || '채팅이 꺼져 있습니다.')}</div>`
-      : `<div class="chat-empty">계좌, 시세, 차트, 순위를 보고 답해 드립니다.<div class="chips">${chips.map((c) => `<button type="button">${esc(c)}</button>`).join('')}</div></div>`;
+      : `<div class="chat-empty">계좌, 시세, 차트, 순위, 매매 메모를 보고 답해 드립니다.<div class="chips">${chips.map((c) => `<button type="button">${esc(c)}</button>`).join('')}</div></div>`;
     chatLog.querySelectorAll('.chips button').forEach((b) => b.addEventListener('click', () => sendChat(b.textContent)));
     return;
   }
