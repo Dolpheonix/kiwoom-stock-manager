@@ -96,8 +96,9 @@ test('서버 통합', async (t) => {
     assert.equal(pv.order.amountKrw, 198000);
 
     assert.equal((await s.post('/api/order/place', { token: pv.token, code: PIN })).status, 401); // OTP 모드에서 PIN 거부
-    const placed = await (await s.post('/api/order/place', { token: pv.token, code: T.totp(OTP) })).json();
+    const placed = await (await s.post('/api/order/place', { token: pv.token, code: T.totp(OTP), memo: { tag: '실적', why: '이익 증가' } })).json();
     assert.equal(placed.ok, true);
+    assert.equal(placed.memo.why, '이익 증가');
 
     // 체결 상태: 가짜 키움 미체결 조회에 잡힘
     const today = await (await s.get('/api/order/today?fresh=1')).json();
@@ -114,6 +115,8 @@ test('서버 통합', async (t) => {
     const after = await (await s.get('/api/order/today?fresh=1')).json();
     assert.deepEqual([after.items[0].currentOrdNo, after.items[0].price, after.items[0].status.label], [mj.ordNo, 98000, '미체결']);
 
+    assert.equal(after.items[0].memo.tag, '실적'); // 정정해서 주문번호가 바뀌어도 메모가 따라옴
+
     const c = await s.post('/api/order/cancel', { ordNo: placed.ordNo, code: PIN });
     assert.equal(c.status, 200);
 
@@ -124,6 +127,41 @@ test('서버 통합', async (t) => {
       ['kt10003', { dmst_stex_tp: 'KRX', orig_ord_no: mj.ordNo, stk_cd: '005930', cncl_qty: '0' }],
     ]);
     assert.ok(fs.readFileSync(path.join(s.dir, 'orders.jsonl'), 'utf8').includes('"ip":"127.0.0.1"'));
+  });
+
+  await t.test('메모: 취소 표시, 덧붙이기, 직접 쓰기, 요청 검증', async () => {
+    const list = async () => (await (await s.get('/api/memos?market=dom&code=005930')).json()).items;
+    const [m] = await list();
+    assert.deepEqual([m.why, m.cancelled, m.price, m.qty], ['이익 증가', true, 99000, 2]);
+    assert.equal((await s.post('/api/memos', { market: 'dom', ordNo: m.ordNo, memo: { why: '다시' } })).status, 409);
+    assert.equal((await s.post('/api/memos', { market: 'dom', ordNo: '9999999', memo: { why: 'x' } })).status, 404);
+    assert.equal((await s.post('/api/memos/note', { id: m.id, text: '취소함' })).status, 200);
+    assert.equal((await (await s.post('/api/memos/edit', { id: m.id, memo: { why: '고침' } })).json()).why, '고침');
+    // 지난 주문에 나중에 메모 달기
+    const ts = new Date(Date.now() - 3 * 86400_000).toISOString();
+    fs.appendFileSync(path.join(s.dir, 'orders.jsonl'), JSON.stringify({ ts, type: 'order', mode: 'real', ok: true, ordNo: m.ordNo, market: 'dom', side: 'buy', priceType: 'limit', code: '000660', name: 'SK하이닉스', qty: 1, price: 50000 }) + '\n');
+    const past = async () => (await (await s.get('/api/order/past')).json()).items.filter((x) => x.market === 'dom');
+    assert.deepEqual((await past()).map((x) => [x.code, x.memo, x.ip]), [['000660', null, undefined]]); // 번호가 같아도 오늘 주문의 메모가 붙지 않음
+    assert.equal((await s.post('/api/memos', { market: 'dom', ordNo: m.ordNo, orderTs: ts, memo: { why: '나중에 씀' } })).status, 200);
+    assert.equal((await past())[0].memo.why, '나중에 씀');
+    assert.equal((await s.post('/api/memos', { market: 'dom', code: '005930', side: 'sell', memo: { tag: '손절' } })).status, 200);
+    assert.deepEqual((await list()).map((x) => [x.side, x.notes.length]), [['sell', 0], ['buy', 1]]);
+    assert.equal((await s.post('/api/memos', {}, { Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await s.post('/api/memos', null)).status, 400);
+  });
+
+  await t.test('매매 일지: 판 거래와 영웅문 지난 주문에 메모', async () => {
+    const trades = async (q = '') => (await s.get('/api/journal/trades' + q)).json();
+    const [tr] = (await trades()).items;
+    assert.deepEqual([tr.code, tr.pl, tr.orders.length, tr.sellMemos.length], ['SPCX', 101.3, 1, 0]);
+    const { ordNo, orderDate } = tr.orders[0];
+    assert.equal((await s.post('/api/memos', { market: 'us', ordNo, orderDate, memo: { tag: '목표 도달', lesson: '기준대로 팔았다' } })).status, 200);
+    assert.equal((await trades()).items[0].sellMemos[0].lesson, '기준대로 팔았다');
+    const us = (await (await s.get('/api/order/past')).json()).items.filter((x) => x.market === 'us');
+    assert.deepEqual(us.map((x) => [x.side, x.channel, x.memo?.tag]), [['sell', '영웅문S#', '목표 도달'], ['buy', '영웅문S#', undefined]]);
+    assert.deepEqual((await trades('?page=1')).items, []);
+    assert.equal((await (await s.get('/api/journal/holdings')).json()).items[0].code, '005930');
+    assert.equal((await s.post('/api/journal/trades', {})).status, 405);
   });
 
   await t.test('챗봇: 키가 없으면 꺼짐 안내(503)', async () => {

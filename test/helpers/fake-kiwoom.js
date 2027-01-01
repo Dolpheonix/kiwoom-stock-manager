@@ -26,7 +26,15 @@ const fixtures = {
   ka10075: () => ({ oso: [...open.values()] }),
   ka10076: () => ({ cntr: [] }),
   ust21510: () => ({ result_list: [] }),
+  // 매매 일지: 최근 90일 조회에만 5일 전 미국 매도와 20일 전 매수(영웅문)를 돌려줌
+  ka10073: () => ({ dt_stk_rlzt_pl: [] }),
+  kt00015: () => ({ trst_ovrl_trde_prps_array: [], return_msg: '관련자료가없습니다' }),
+  kt00007: () => ({ acnt_ord_cntr_prps_dtl: [] }),
+  ust21530: (n, b) => ({ result_list: inRange(b) ? [{ sell_dt: ago(5), stk_cd: 'SPCX', frgn_stk_nm: '스페이스X', sell_qty: '000000000005', avg_buy_uv: '134.08', buy_amt: '670.40', avg_sell_uv: '155.07', sell_amt: '775.33', cmsn_tax: '3.63', pl_amt: '101.30', pl_rt: '15.11', krw_chg_pl_amt: '000000000131989' }] : [] }),
+  ust21180: (n, b) => ({ result_list: inRange(b) ? [['20', '000092885', '매수', '지정가', '134.0800', '134.0800'], ['5', '000162704', '매도', '시장가', '147.3400', '155.0660']].map(([d, no, side, tp, uv, fill]) => ({ ord_dt: ago(d), ord_time: '21:29:27', ord_no: no, stk_cd: 'SPCX', stk_nm: '스페이스X', slby_tp_nm: side, ord_qty: '000000000005', cntr_qty: '000000000005', ord_remnq: '000000000000', mdfy_qty: '000000000000', ord_uv: uv, cntr_uv: fill, trde_tp: tp, inpt_chnl_tp_nm: '영웅문S#' })) : [] }),
 };
+const ago = (d) => new Date(Date.now() + 9 * 3600_000 - d * 86400_000).toISOString().slice(0, 10).replace(/-/g, '');
+const inRange = (b) => b.strt_dt <= ago(20) && b.end_dt >= ago(5);
 const open = new Map();
 function placeOrder(n, b, io) {
   const no = String(n).padStart(7, '0');

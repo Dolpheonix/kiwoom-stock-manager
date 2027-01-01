@@ -108,3 +108,55 @@ test('종목코드 검증: 이상한 코드는 도구에서 거부', async () =>
   const tool = provider.seen[1].messages.find((m) => m.role === 'tool');
   assert.match(tool.content, /형식이 올바르지 않습니다/);
 });
+
+// 도구 하나를 실행한 결과 (모델이 받는 그대로)
+async function runTool(name, args, extra) {
+  const provider = fakeProvider([{ calls: [{ name, args }] }, { text: 'x' }]);
+  const events = [];
+  await makeAgent(provider, extra).run({ history: [{ role: 'user', content: 'x' }], onEvent: (e) => events.push(e) });
+  return { out: JSON.parse(provider.seen[1].messages.find((m) => m.role === 'tool').content), events };
+}
+const memo = (o) => ({ id: 'id-1', ts: '2026-12-20T03:00:00Z', market: 'us', code: 'SPCX', name: '스페이스X', side: 'buy', ordNo: '0001', orderTs: '2026-12-20T03:00:00Z', why: '발사 성공', notes: [], ...o });
+
+test('매매 메모 도구: 종목·방향으로 고르고 내부 값은 뺌', async () => {
+  const getMemos = async () => [
+    memo({ wrongIf: '$120 아래', notes: [{ ts: '2026-12-21T16:00:00Z', text: '더 지켜봄' }] }),
+    memo({ id: 'id-2', side: 'sell', why: '목표', asPlanned: false }),
+    memo({ id: 'id-3', code: 'BRKb', name: '버크셔', cancelled: true }),
+    memo({ id: 'id-4', market: 'dom', code: '005930', name: '삼성전자' }),
+  ];
+  const one = await runTool('get_trade_memos', { market: 'us', code: 'SPCX', side: 'buy' }, { getMemos });
+  assert.deepEqual(one.out, { total: 1, memos: [{ side: 'buy', market: 'us', code: 'SPCX', name: '스페이스X', date: '2026-12-20', why: '발사 성공', wrongIf: '$120 아래', notes: [{ date: '2026-12-22', text: '더 지켜봄' }] }] });
+  assert.equal(one.events.find((e) => e.type === 'tool').label, '매매 메모 조회: SPCX');
+  assert.equal((await runTool('get_trade_memos', {}, { getMemos })).out.total, 4);
+  assert.equal((await runTool('get_trade_memos', { code: 'SPCX', side: 'sell' }, { getMemos })).out.memos[0].asPlanned, false);
+  const brk = await runTool('get_trade_memos', { market: 'us', code: 'BRKB' }, { getMemos }); // 대소문자가 달라도 찾음
+  assert.match(brk.out.memos[0].cancelled, /취소/);
+  const none = await runTool('get_trade_memos', { code: 'NVDA' }, { getMemos });
+  assert.equal(none.out.total, 0);
+  assert.match(none.out.note, /지어내지/);
+});
+
+test('매매 메모 도구: 메모가 많으면 최신 것만, 결과가 중간에 잘리지 않음', async () => {
+  const getMemos = async () => Array.from({ length: 50 }, (_, i) => memo({ id: String(i), why: `${i}:` + '가'.repeat(290), wrongIf: '나'.repeat(300), exitPlan: '다'.repeat(300) }));
+  const { out } = await runTool('get_trade_memos', {}, { getMemos }); // JSON.parse 가 되면 잘리지 않은 것
+  assert.equal(out.total, 50);
+  assert.ok(out.memos.length > 5 && out.memos.length < 30);
+  assert.match(out.memos[0].why, /^0:/);
+  assert.match(out.shown, new RegExp(`${out.memos.length}개`));
+});
+
+test('판 거래 도구: 손익과 메모, 취소한 주문 표시, 조회 오류 전달', async () => {
+  let asked;
+  const m = memo({});
+  const { out } = await runTool('get_closed_trades', { page: 1 }, {
+    getMemos: async () => [{ ...m, cancelled: true }],
+    getTrades: async (page) => { asked = page; return { start: 'a', end: 'b', totals: { us: { count: 1, wins: 1, pl: 101.3 } }, errors: { dom: '국내 실패' },
+      items: [{ market: 'us', date: '2026-12-27', code: 'SPCX', name: '스페이스X', qty: 5, pl: 101.3, orders: [{ ordNo: '1' }], buyMemos: [m], sellMemos: [] }] }; },
+  });
+  assert.equal(asked, 1);
+  assert.equal(out.trades[0].pl, 101.3);
+  assert.equal(out.trades[0].orders, undefined);
+  assert.match(out.trades[0].buyMemos[0].cancelled, /취소/);
+  assert.equal(out.errors.dom, '국내 실패');
+});
