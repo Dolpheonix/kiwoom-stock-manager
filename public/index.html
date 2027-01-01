@@ -86,6 +86,7 @@
   tr.chart-row:hover { background: none; }
   .chart-box { padding: 12px 14px 14px; }
   .chart-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  .chart-bar .help { margin-right: auto; }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .seg button { background: var(--card); color: var(--muted); border-radius: 0; padding: 5px 12px; font-size: 13px; }
   .seg button.on { background: var(--accent); color: var(--bg); }
@@ -269,6 +270,11 @@
   #guide-body tbody tr:last-child th { border-bottom: 0; }
   #guide-body tr.main td, #guide-body tr.main th { font-weight: 600; background: color-mix(in srgb, var(--line) 40%, transparent); }
   #guide-body .now { margin-left: 6px; color: var(--up); white-space: nowrap; }
+  #guide-body .fig { display: block; width: 100%; max-width: 480px; height: auto; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 10px; }
+  #guide-body .fig line, #guide-body .fig polyline { stroke-width: 2; fill: none; } #guide-body .fig .up * { stroke: var(--up); fill: var(--up); } #guide-body .fig .down * { stroke: var(--down); fill: var(--down); }
+  #guide-body .fig .ln { stroke: var(--text); stroke-linejoin: round; } #guide-body .fig .lv { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 5; }
+  #guide-body .fig text { fill: var(--muted); font-size: 14px; } #guide-body .fig text.b { fill: var(--text); font-weight: 600; }
+  #guide-body .sw { display: inline-block; width: 16px; height: 3px; vertical-align: middle; margin-right: 6px; }
   #guide-body .src { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); margin: 28px 0 0; padding-top: 12px; }
   @media (max-width: 760px) { #guide-body article { padding: 18px 16px; } }
 </style>
@@ -528,6 +534,7 @@ function mountChart(tr, colspan, market, h) {
       <div class="chart-bar">
         <div class="seg">${PERIODS.map(([p, l]) => `<button data-p="${p}" class="${p === openChart.period ? 'on' : ''}">${l}</button>`).join('')}</div>
         ${orderBtns(market, h.code, h.name)}
+        <a class="help" href="#guide/chart" title="차트 읽는 법" aria-label="차트 읽는 법">?</a>
         <div class="legend"></div>
       </div>
       <div class="chart"><div class="chart-msg">차트 불러오는 중…</div></div>
@@ -744,6 +751,7 @@ function mountDetailChart(boxEl, it, avgPrice) {
   boxEl.innerHTML = `
     <div class="chart-bar">
       <div class="seg">${PERIODS.map(([p, l]) => `<button data-p="${p}" class="${p === detailPeriod ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <a class="help" href="#guide/chart" title="차트 읽는 법" aria-label="차트 읽는 법">?</a>
       <div class="legend"></div>
     </div>
     <div class="chart"><div class="chart-msg">차트 불러오는 중…</div></div>`;
