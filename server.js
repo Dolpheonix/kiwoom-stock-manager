@@ -9,6 +9,7 @@ const { ChatAgent } = require('./chat');
 const { OrderService, OrderError } = require('./order');
 const { MemoStore, MemoError } = require('./memo');
 const { Journal } = require('./journal');
+const { SecFundamentals } = require('./sec');
 const { MarketClock } = require('./market');
 const { AutoTrader, AutoTradeError } = require('./autotrade');
 const fs = require('fs');
@@ -745,7 +746,7 @@ async function getQuote(market, code) {
 
 // 국내 종목의 기본 지표 (ka10001). 시세와 따로 조회해 주문·자동매매의 시세 조회를 늦추지 않는다.
 // 외부 업체가 계산한 값으로 주 1회나 실적 발표 때 갱신된다. 적자면 per 이 비고, ETF·우선주는 모두 빈다 (실계좌 확인)
-// 미국 종목은 키움 API 에 이 값이 없다 (문서와 usa20100 등 실제 응답 모두 확인)
+// 미국 종목은 키움 API 에 이 값이 없어(문서와 usa20100 등 실제 응답 모두 확인) SEC 공시로 계산한다 (sec.js)
 const fundCache = new Map(); // code -> { at, data }
 const FUND_MS = 10 * 60_000;
 async function getFundamentals(code) {
@@ -759,12 +760,17 @@ async function getFundamentals(code) {
   return data;
 }
 
-// 챗봇용 시세: 국내 종목은 기본 지표도 붙인다. 지표를 못 받아도 시세는 답한다
+const sec = new SecFundamentals({ contact: process.env.SEC_CONTACT });
+const getUsFundamentals = (quote) => sec.get(quote.code, quote, { isEtf: !!master.items?.find((x) => x.market === 'us' && x.code === quote.code)?.isEtf });
+
+// 챗봇용 시세: 기본 지표도 붙인다. 지표를 못 받아도 시세는 답한다
 async function getQuoteWithFundamentals(market, code) {
-  const [quote, fundamentals] = await Promise.all([
-    getQuote(market, code),
-    market === 'dom' ? getFundamentals(code).catch((e) => ({ error: e.message })) : { error: '키움 API 가 미국 종목의 PER·PBR·ROE 를 제공하지 않음' },
-  ]);
+  const failed = (e) => ({ error: e.message });
+  if (market === 'us') {
+    const quote = await getQuote(market, code);
+    return { ...quote, fundamentals: await getUsFundamentals(quote).catch(failed) };
+  }
+  const [quote, fundamentals] = await Promise.all([getQuote(market, code), getFundamentals(code).catch(failed)]);
   return { ...quote, fundamentals };
 }
 
@@ -1189,8 +1195,7 @@ const server = http.createServer(async (req, res) => {
       const code = market === 'us' ? raw : raw.toUpperCase(); // 미국 코드는 대소문자 구분
       if (!/^[A-Za-z0-9._]{1,12}$/.test(code)) return send(400, { error: '잘못된 요청입니다.' });
       if (url.pathname === '/api/fundamentals') {
-        if (market === 'us') return send(400, { error: '미국 종목의 지표는 키움 API 가 제공하지 않습니다.' });
-        return send(200, await getFundamentals(code));
+        return send(200, market === 'us' ? await getUsFundamentals(await getQuote('us', code)) : await getFundamentals(code));
       }
       return send(200, await getQuote(market, code));
     } catch (e) {

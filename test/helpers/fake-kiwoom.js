@@ -18,6 +18,8 @@ const fixtures = {
   ka10095: () => ({ atn_stk_infr: [{ stk_cd: '005930', stk_nm: '삼성전자', cur_prc: '+100000', pred_pre: '+1000', flu_rt: '+1.01', trde_qty: '1000', open_pric: '99000', high_pric: '101000', low_pric: '98000', mac: '5970000' }] }),
   // 기본 지표: 일반 / 적자(PER 빈칸) / 우선주·ETF(모두 빈칸)
   ka10001: (n, b) => ({ stk_cd: b.stk_cd, per: '', eps: '', roe: '', pbr: '', bps: '', ...{ '005930': { per: '26.89', eps: '6564', roe: '10.9', pbr: '2.76', bps: '63997' }, '011170': { per: '', eps: '-47624', roe: '-15.1', pbr: '0.21', bps: '298452' } }[b.stk_cd] }),
+  usa10100: (n, b) => ({ stex_tp: 'ND', stk_cd: b.stk_cd }),
+  usa20100: (n, b) => ({ stex_tp: b.stex_tp, stk_cd: b.stk_cd, stk_nm: b.stk_cd === 'NVDA' ? '엔비디아' : b.stk_cd, stk_enm: b.stk_cd, cur_prc: '-100.0000', pred_pre: '-1.0000', flu_rt: '-0.99', acc_trde_qty: '1000', open_pric: '-101', high_pric: '+102', low_pric: '-99', '52wk_hgst_pric': '+200', '52wk_lwst_pric': '-50', mac: '100000' }),
   ka10099: () => ({ list: [] }),
   usa10099: () => ({ list: [] }),
   // 주문은 open 에 미체결로 쌓아 두고, 정정·취소하면 바꾼다 (ka10075 미체결 조회에 반영)
@@ -44,11 +46,23 @@ function placeOrder(n, b, io) {
   return { ord_no: no, return_msg: '정상적으로 처리되었습니다' };
 }
 
+// SEC 공시: NVDA 만 최근 회계연도 실적이 있는 회사로 (순이익 500만, EPS 5, 자본 2500만 달러)
+const iso = (d) => new Date(Date.now() - d * 86400_000).toISOString().slice(0, 10);
+function secResponse(path) {
+  if (path === '/files/company_tickers.json') return { 0: { cik_str: 1045810, ticker: 'NVDA', title: 'NVIDIA CORP' } };
+  const year = (val) => [{ start: iso(394), end: iso(30), val, form: '10-K', filed: iso(10) }];
+  return { facts: { 'us-gaap': { NetIncomeLoss: { units: { USD: year(5e6) } }, EarningsPerShareDiluted: { units: { 'USD/shares': year(5) } }, StockholdersEquity: { units: { USD: [{ end: iso(30), val: 25e6, filed: iso(10) }] } } } } };
+}
+
 let n = 0;
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, opts = {}) => {
   const u = new URL(String(url));
   if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') return realFetch(url, opts);
+  if (/(^|\.)sec\.gov$/.test(u.hostname)) {
+    if (LOG) fs.appendFileSync(LOG, JSON.stringify({ path: u.pathname, apiId: 'sec', agent: opts.headers?.['User-Agent'] }) + '\n');
+    return new Response(JSON.stringify(secResponse(u.pathname)), { status: 200 });
+  }
   if (!/(^|\.)kiwoom\.com$/.test(u.hostname)) throw new Error(`fake-kiwoom: 외부 요청 차단 ${u.hostname}`);
 
   const apiId = opts.headers?.['api-id'] || (u.pathname === '/oauth2/token' ? 'token' : '');

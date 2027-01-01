@@ -25,7 +25,7 @@ async function startServer(extraEnv = {}) {
     DASHBOARD_USER: 'admin', DASHBOARD_PASSWORD: 'test-password-1234',
     ORDER_ENABLED: '1', ORDER_OTP_SECRET: OTP, ORDER_PIN: PIN, ORDER_MAX_KRW: '1000000', ORDER_DAILY_MAX_KRW: '3000000',
     DATA_DIR: dir, FAKE_KIWOOM_LOG: log,
-    CHAT_PROVIDER: '', DEEPSEEK_API_KEY: '', OPENAI_API_KEY: '', CHAT_BASE_URL: '', CHAT_MODEL: '', TAVILY_API_KEY: '', BRAVE_API_KEY: '',
+    CHAT_PROVIDER: '', DEEPSEEK_API_KEY: '', OPENAI_API_KEY: '', CHAT_BASE_URL: '', CHAT_MODEL: '', TAVILY_API_KEY: '', BRAVE_API_KEY: '', SEC_CONTACT: '',
     ...extraEnv,
   };
   const child = spawn(process.execPath, ['-r', path.join(__dirname, 'helpers', 'fake-kiwoom.js'), 'server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -164,14 +164,16 @@ test('서버 통합', async (t) => {
     assert.equal((await s.post('/api/journal/trades', {})).status, 405);
   });
 
-  await t.test('기본 지표: 일반·적자·값 없음 구분, 다시 부르면 기억한 값, 미국은 400', async () => {
+  await t.test('기본 지표: 일반·적자·값 없음 구분, 다시 부르면 기억한 값', async () => {
     const get = async (code) => (await s.get(`/api/fundamentals?market=dom&code=${code}`)).json();
     assert.deepEqual(await get('005930'), { per: 26.89, pbr: 2.76, roe: 10.9, eps: 6564, bps: 63997 });
     assert.deepEqual(await get('011170'), { per: null, pbr: 0.21, roe: -15.1, eps: -47624, bps: 298452 });
     assert.deepEqual(await get('005935'), { per: null, pbr: null, roe: null, eps: null, bps: null });
     await get('005930');
     assert.equal(s.kiwoomCalls().filter((x) => x.apiId === 'ka10001' && x.body.stk_cd === '005930').length, 1);
-    assert.equal((await s.get('/api/fundamentals?market=us&code=NVDA')).status, 400);
+    const us = await (await s.get('/api/fundamentals?market=us&code=NVDA')).json(); // 연락처가 없으면 SEC 에 묻지 않고 안내만
+    assert.match(us.note, /SEC_CONTACT/);
+    assert.equal(s.kiwoomCalls().filter((x) => x.apiId === 'sec').length, 0);
     // 주문·자동매매가 쓰는 시세 조회에는 지표 조회를 얹지 않음
     const before = s.kiwoomCalls().filter((x) => x.apiId === 'ka10001').length;
     assert.equal((await s.get('/api/quote?market=dom&code=000660')).status, 200);
@@ -218,4 +220,16 @@ test('종료(SIGTERM) 시 접근 토큰 폐기', { skip: process.platform === 'w
   await exited;
   assert.ok(s.kiwoomCalls().some((x) => x.path === '/oauth2/revoke' && x.body.token === 'fake-token-1234'), s.output());
   assert.match(s.output(), /접근 토큰을 폐기했습니다/);
+});
+
+test('미국 기본 지표: SEC_CONTACT 가 있으면 SEC 공시로 계산', async (t) => {
+  const s = await startServer({ SEC_CONTACT: 'tester@example.com' });
+  t.after(() => s.stop());
+  const d = await (await s.get('/api/fundamentals?market=us&code=NVDA')).json();
+  assert.deepEqual([d.per, d.pbr, d.roe, d.eps, d.bps, d.basis], [20, 4, 20, 5, 25, 'FY']); // 주가 $100, 시총 1억 달러
+  const calls = s.kiwoomCalls().filter((x) => x.apiId === 'sec');
+  assert.deepEqual(calls.map((x) => x.path), ['/files/company_tickers.json', '/api/xbrl/companyfacts/CIK0001045810.json']);
+  assert.ok(calls.every((x) => x.agent === 'stock-manager tester@example.com'));
+  assert.match((await (await s.get('/api/fundamentals?market=us&code=ZZZZ')).json()).note, /목록에 없는/);
+  assert.doesNotMatch(s.output(), /tester@example/); // 연락처를 로그에 남기지 않음
 });
