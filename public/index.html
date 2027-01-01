@@ -1110,7 +1110,7 @@ function render() {
   ];
   if (d.deposit) cards.push({ label: '원화 예수금 (D+2)', value: won(d.deposit.d2) + '원', sub: `<span class="code">주문가능 ${won(d.deposit.orderable)}원</span>` });
   if (u.deposit) cards.push({ label: '달러 예수금', value: '$' + usd(u.deposit.usd), sub: `<span class="code">주문가능 $${usd(u.deposit.usdOrderable)}</span>` });
-  if (u.summary?.fxRate) cards.push({ label: '적용 환율 (USD)', value: usd(u.summary.fxRate) + '원' });
+  if (u.summary?.fxRate) cards.push({ label: '적용 환율 (USD) <a class="help" href="#guide/fx" title="환율과 환전 설명" aria-label="환율과 환전 설명">?</a>', value: usd(u.summary.fxRate) + '원' });
 
   document.getElementById('cards').innerHTML = cards.map((x) => `
     <div class="card"><div class="label">${x.label}</div><div class="value">${x.value}</div>${x.sub ? `<div class="sub">${x.sub}</div>` : ''}</div>
@@ -1527,7 +1527,7 @@ function renderAuto() {
     autoEl('auto-resume').onclick = () => autoPost('/api/auto/resume');
   }
   autoEl('auto-note').innerHTML = `<b>모의 실행</b>은 실제 주문을 내지 않습니다. 정규장 시간에만 ${s.intervalSec}초마다 현재가를 확인해 조건을 만족하면 현재가에 체결됐다고 가정하고 장부에 기록합니다.
-    수수료는 국내 ${(s.feeRate.dom * 100).toFixed(3)}%, 미국 ${(s.feeRate.us * 100).toFixed(2)}%로 추정합니다. 하루 ${s.maxOrdersPerDay}건을 넘거나 시세 조회가 연속으로 실패하면 스스로 멈춥니다.`;
+    수수료는 국내 ${(s.feeRate.dom * 100).toFixed(3)}%, 미국 ${(s.feeRate.us * 100).toFixed(2)}%로 추정하며 세금은 빼지 않습니다(<a href="#guide/cost">수수료와 세금</a>). 하루 ${s.maxOrdersPerDay}건을 넘거나 시세 조회가 연속으로 실패하면 스스로 멈춥니다.`;
 
   // 예산 장부 (입력 중이면 다시 그리지 않음)
   if (!document.activeElement?.closest?.('#auto-wallets')) {

@@ -11,7 +11,7 @@ test('가이드 주제와 링크', () => {
   const index = read('index.html');
   const articles = guide.split('<article ').slice(1);
   const topics = articles.map((a) => /data-topic="(\w+)"/.exec(a)[1]);
-  assert.deepEqual(topics, ['order', 'hours', 'cash', 'etf']);
+  assert.deepEqual(topics, ['order', 'hours', 'cash', 'cost', 'fx', 'etf']);
   for (const [, t] of (index + guide).matchAll(/href="#guide\/(\w+)"/g)) assert.ok(topics.includes(t), `없는 주제: ${t}`);
   for (const a of articles) {
     assert.match(a, /data-title="[^"]+"/);
