@@ -266,7 +266,8 @@
   #guide-body .gt { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; }
   #guide-body th, #guide-body td { text-align: left; white-space: normal; cursor: default; padding: 9px 12px; vertical-align: top; min-width: 84px; }
   #guide-body tbody th { font-size: 14px; }
-  #guide-body tr.main td { font-weight: 600; background: color-mix(in srgb, var(--line) 40%, transparent); }
+  #guide-body tbody tr:last-child th { border-bottom: 0; }
+  #guide-body tr.main td, #guide-body tr.main th { font-weight: 600; background: color-mix(in srgb, var(--line) 40%, transparent); }
   #guide-body .now { margin-left: 6px; color: var(--up); white-space: nowrap; }
   #guide-body .src { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); margin: 28px 0 0; padding-top: 12px; }
   @media (max-width: 760px) { #guide-body article { padding: 18px 16px; } }
@@ -719,7 +720,7 @@ function renderDetail(it, q) {
   const facts = [
     ['시가', f(q.open)], ['고가', f(q.high)], ['저가', f(q.low)], ['거래량', won(q.volume)],
     ...(isUs ? [['52주 최고', usd(q.high52)], ['52주 최저', usd(q.low52)]] : []),
-    ['시가총액', q.marketCap ? (isUs ? usdBig(q.marketCap) : krwBig(q.marketCap)) : '-'],
+    ['시가총액 <a class="help" href="#guide/metrics" title="시가총액과 기본 지표 설명" aria-label="시가총액과 기본 지표 설명">?</a>', q.marketCap ? (isUs ? usdBig(q.marketCap) : krwBig(q.marketCap)) : '-'],
     ...(held ? [['보유', `${won(held.qty)}주 · 평균 ${f(held.avgPrice)} · ${held.profitRate >= 0 ? '+' : ''}${held.profitRate.toFixed(2)}%`]] : []),
   ];
   detailEl.innerHTML = `
