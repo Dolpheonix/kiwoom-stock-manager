@@ -140,7 +140,7 @@ test('서버 통합', async (t) => {
     // 지난 주문에 나중에 메모 달기
     const ts = new Date(Date.now() - 3 * 86400_000).toISOString();
     fs.appendFileSync(path.join(s.dir, 'orders.jsonl'), JSON.stringify({ ts, type: 'order', mode: 'real', ok: true, ordNo: m.ordNo, market: 'dom', side: 'buy', priceType: 'limit', code: '000660', name: 'SK하이닉스', qty: 1, price: 50000 }) + '\n');
-    const past = async () => (await (await s.get('/api/order/past')).json()).items;
+    const past = async () => (await (await s.get('/api/order/past')).json()).items.filter((x) => x.market === 'dom');
     assert.deepEqual((await past()).map((x) => [x.code, x.memo, x.ip]), [['000660', null, undefined]]); // 번호가 같아도 오늘 주문의 메모가 붙지 않음
     assert.equal((await s.post('/api/memos', { market: 'dom', ordNo: m.ordNo, orderTs: ts, memo: { why: '나중에 씀' } })).status, 200);
     assert.equal((await past())[0].memo.why, '나중에 씀');
@@ -148,6 +148,20 @@ test('서버 통합', async (t) => {
     assert.deepEqual((await list()).map((x) => [x.side, x.notes.length]), [['sell', 0], ['buy', 1]]);
     assert.equal((await s.post('/api/memos', {}, { Origin: 'https://evil.example' })).status, 403);
     assert.equal((await s.post('/api/memos', null)).status, 400);
+  });
+
+  await t.test('매매 일지: 판 거래와 영웅문 지난 주문에 메모', async () => {
+    const trades = async (q = '') => (await s.get('/api/journal/trades' + q)).json();
+    const [tr] = (await trades()).items;
+    assert.deepEqual([tr.code, tr.pl, tr.orders.length, tr.sellMemos.length], ['SPCX', 101.3, 1, 0]);
+    const { ordNo, orderDate } = tr.orders[0];
+    assert.equal((await s.post('/api/memos', { market: 'us', ordNo, orderDate, memo: { tag: '목표 도달', lesson: '기준대로 팔았다' } })).status, 200);
+    assert.equal((await trades()).items[0].sellMemos[0].lesson, '기준대로 팔았다');
+    const us = (await (await s.get('/api/order/past')).json()).items.filter((x) => x.market === 'us');
+    assert.deepEqual(us.map((x) => [x.side, x.channel, x.memo?.tag]), [['sell', '영웅문S#', '목표 도달'], ['buy', '영웅문S#', undefined]]);
+    assert.deepEqual((await trades('?page=1')).items, []);
+    assert.equal((await (await s.get('/api/journal/holdings')).json()).items[0].code, '005930');
+    assert.equal((await s.post('/api/journal/trades', {})).status, 405);
   });
 
   await t.test('챗봇: 키가 없으면 꺼짐 안내(503)', async () => {

@@ -200,6 +200,7 @@
   .memo-past { display: flex; flex-direction: column; gap: 8px; } .memo-past > b { font-size: 13px; }
   .memo-sec { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
   .memo-toggle { background: none; color: var(--muted); padding: 2px 0; font-size: 13px; text-align: left; } .memo-toggle:hover { color: var(--text); }
+  #journal td.jtxt { white-space: normal; min-width: 140px; max-width: 240px; } .jrow { cursor: pointer; } .pager button:disabled { opacity: .4; }
   td .memo-btn { padding: 4px 10px; font-size: 12px; background: var(--bg); color: var(--text); border: 1px solid var(--line); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail-head .head-right { display: flex; align-items: center; gap: 8px; }
   dialog.order { border: 1px solid var(--line); border-radius: 14px; padding: 0; width: min(420px, calc(100vw - 24px));
@@ -315,6 +316,7 @@
     <a href="#rank" data-view="rank"><span class="ic">≡</span>종목 순위</a>
     <a href="#search" data-view="search"><span class="ic">⌕</span>종목 검색<kbd>/</kbd></a>
     <a href="#orders" data-view="orders" hidden><span class="ic">⇄</span>주문 내역<span class="cnt" id="nav-orders"></span></a>
+    <a href="#journal" data-view="journal"><span class="ic">✎</span>매매 일지</a>
     <a href="#auto" data-view="auto"><span class="ic">⟳</span>자동매매<span class="cnt" id="nav-auto"></span></a>
     <a href="#guide" data-view="guide"><span class="ic">?</span>투자 가이드</a>
     <a href="#" class="danger" id="lockdown-btn" title="키움 API 접근을 즉시 차단"><span class="ic">⛔</span>긴급 차단</a>
@@ -385,8 +387,19 @@
       <section class="table-card"><div class="table-scroll"><table id="orders"><tbody><tr><td class="empty">불러오는 중…</td></tr></tbody></table></div></section>
       <h2 id="orders-others-h" hidden>다른 곳에서 낸 오늘 주문 <small>영웅문·키움 앱 등 · 조회만 가능</small></h2>
       <section class="table-card" id="orders-others-card" hidden><div class="table-scroll"><table id="orders-others"></table></div></section>
-      <h2>지난 주문 <small>이 앱에서 낸 최근 100건 · 체결 여부는 나오지 않습니다 · 메모 칸을 눌러 쓰거나 고칠 수 있습니다</small></h2>
-      <section class="table-card"><div class="table-scroll"><table id="orders-past"></table></div></section>
+      <h2>지난 주문 <small>영웅문 등에서 낸 주문 포함 · 메모 칸을 눌러 쓰거나 고칠 수 있습니다</small></h2>
+      <div class="od-err" id="orders-past-err"></div>
+      <section class="table-card"><div class="table-scroll"><table id="orders-past"><tbody><tr><td class="empty">불러오는 중…</td></tr></tbody></table></div></section>
+      <div class="pager" id="orders-past-pager"></div>
+    </section>
+
+    <section class="view" data-view="journal" hidden>
+      <div class="tabs" id="journal-tabs"><button data-tab="trades" class="on">판 거래</button><button data-tab="hold">들고 있는 종목</button></div>
+      <h2><small id="journal-sum"></small></h2>
+      <div class="od-err" id="journal-err"></div>
+      <section class="table-card"><div class="table-scroll"><table id="journal"><tbody><tr><td class="empty">불러오는 중…</td></tr></tbody></table></div></section>
+      <div class="pager" id="journal-pager"></div>
+      <p class="cash-note">줄을 누르면 메모를 보고 쓸 수 있습니다. 손익은 키움이 계산한 확정 손익이며 날짜와 종목별로 묶여 나옵니다. 여러 번 나눠 산 종목은 그전에 쓴 매수 메모를 모두 보여 줍니다.</p>
     </section>
 
     <section class="view" data-view="auto" hidden>
@@ -904,7 +917,7 @@ function renderRank() {
 }
 
 // ---------- LNB 메뉴 (주소 #hash로 화면 전환) ----------
-const VIEWS = { summary: '자산 요약', dom: '국내주식', us: '미국주식', watch: '관심종목', rank: '종목 순위', search: '종목 검색', orders: '주문 내역', auto: '자동매매', guide: '투자 가이드' };
+const VIEWS = { summary: '자산 요약', dom: '국내주식', us: '미국주식', watch: '관심종목', rank: '종목 순위', search: '종목 검색', orders: '주문 내역', journal: '매매 일지', auto: '자동매매', guide: '투자 가이드' };
 let curView = null;
 function showView() {
   const [name, topic] = location.hash.slice(1).split('/'); // '#guide/cash' → 가이드의 cash 주제
@@ -918,7 +931,8 @@ function showView() {
   document.title = `${VIEWS[v]} · 내 주식`;
   if (v === 'rank' && (!rank || rank.key !== rankKey() || Date.now() - new Date(rank.fetchedAt || 0) > 60000)) loadRank();
   if (v === 'search') setTimeout(() => qEl.focus(), 0);
-  if (v === 'orders') loadOrders();
+  if (v === 'orders') { loadOrders(); loadPastOrders(); }
+  if (v === 'journal') loadJournal();
   if (v === 'auto') loadAuto();
   window.scrollTo(0, 0);
 }
@@ -988,7 +1002,8 @@ async function load() {
   btn.disabled = true;
   if (curView === 'rank') loadRank();
   const [p, w] = await Promise.allSettled([getJson('/api/portfolio'), getJson('/api/watchlist'), loadOrderInfo()]);
-  if (curView === 'orders') loadOrders();
+  if (curView === 'orders') { loadOrders(); loadPastOrders(); }
+  if (curView === 'journal' && !dlg.open) loadJournal();
   if (w.status === 'fulfilled') watch = w.value;
   else if (!watch) watch = { error: w.reason.message };
   if (p.status === 'fulfilled') {
@@ -1197,7 +1212,7 @@ function render() {
   renderAllTables();
 }
 
-document.getElementById('refresh').addEventListener('click', load);
+document.getElementById('refresh').addEventListener('click', () => { jFresh = true; load(); });
 document.getElementById('auto').addEventListener('change', (e) => {
   clearInterval(timer);
   const sec = Number(e.target.value);
@@ -1290,7 +1305,7 @@ const MEMO_TAGS = {
 };
 const MEMO_FIELDS = {
   buy: [['why', '왜 사나', '예: 3분기 영업이익 증가, PER은 업종 평균 아래'], ['wrongIf', '언제 틀린 것인가', '예: 다음 실적에서 이익이 줄거나 정한 가격 아래로'], ['exitPlan', '언제 팔 건가 (선택)', '예: 목표 가격, 또는 6개월 뒤 다시 판단']],
-  sell: [['why', '왜 파나', '예: 살 때 정한 기준 아래로 내려감']],
+  sell: [['why', '왜 파나', '예: 살 때 정한 기준 아래로 내려감'], ['lesson', '배운 점 (나중에 써도 됩니다)', '예: 실적 발표 전에 미리 기준을 정하자']],
 };
 const memoHas = (m) => Object.values(m || {}).some((v) => v !== undefined && String(v).trim() !== '');
 
@@ -1300,20 +1315,21 @@ function memoForm(extra = '') {
   const sd = ord.edit?.side || ord.side, m = draftMemo();
   return `<div class="memo-form"><b>${sd === 'buy' ? '살 때' : '팔 때'} 메모${ord.step === 'form' ? ' <small>비워도 주문됩니다</small>' : ''}</b>${extra}
     <div class="chips">${MEMO_TAGS[sd].map((t) => `<button type="button" data-mtag="${t}" class="${m.tag === t ? 'on' : ''}" aria-pressed="${m.tag === t}">${t}</button>`).join('')}</div>
-    ${MEMO_FIELDS[sd].map(([k, l, ph]) => `<label>${l}<input id="mf-${k}" data-mf="${k}" maxlength="300" autocomplete="off" placeholder="${esc(ph)}" value="${esc(m[k] || '')}"></label>`).join('')}
+    ${MEMO_FIELDS[sd].filter(([k]) => k !== 'lesson' || ord.step !== 'form').map(([k, l, ph]) => `<label>${l}<input id="mf-${k}" data-mf="${k}" maxlength="300" autocomplete="off" placeholder="${esc(ph)}" value="${esc(m[k] || '')}"></label>`).join('')}
     ${sd === 'sell' ? `<div class="chips">계획대로였나 ${[[true, '예'], [false, '아니오']].map(([v, l]) => `<button type="button" data-mplan="${v}" class="${m.asPlanned === v ? 'on' : ''}" aria-pressed="${m.asPlanned === v}">${l}</button>`).join('')}</div>` : ''}
   </div>`;
 }
 function memoItem(m, canAdd) {
   const day = (ts) => new Date(ts).toLocaleDateString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric' });
   const line = (k, v) => (v ? `<div><span class="k">${k}</span>${esc(v)}</div>` : '');
+  const td = m.tradeDate || m.orderDate, traded = td ? day(td + 'T00:00:00') : m.orderTs ? day(m.orderTs) : '';
   const px = m.price ? fmtPx(m.market, m.price) : m.priceType === 'market' ? '시장가' : '';
   const trade = [px, m.qty ? `${m.qty.toLocaleString('ko-KR')}주` : ''].filter(Boolean).join(' × ');
   return `<div class="memo-item"><div class="top"><b class="${m.side === 'buy' ? 'up' : 'down'}">${sideName(m.side)}</b>
-      <span>${m.tradeDate ? `${day(m.tradeDate + 'T00:00:00')} 거래 · ${day(m.ts)} 작성` : day(m.ts)}</span>${trade ? `<span>${m.ordNo ? '주문 ' : ''}${trade}</span>` : ''}
+      <span>${traded && traded !== day(m.ts) ? `${traded} 거래 · ${day(m.ts)} 작성` : day(m.ts)}</span>${trade ? `<span>${m.ordNo ? '주문 ' : ''}${trade}</span>` : ''}
       ${m.tag ? `<span class="st">${esc(m.tag)}</span>` : ''}${m.cancelled ? '<span>취소한 주문</span>' : ''}${m.editedAt ? `<span>${day(m.editedAt)} 고침</span>` : ''}</div>
     ${line(m.side === 'buy' ? '산 이유' : '판 이유', m.why)}${line('틀린 기준', m.wrongIf)}${line('팔 계획', m.exitPlan)}
-    ${m.asPlanned === undefined ? '' : line('계획대로였나', m.asPlanned ? '예' : '아니오')}
+    ${m.asPlanned === undefined ? '' : line('계획대로였나', m.asPlanned ? '예' : '아니오')}${line('배운 점', m.lesson)}
     ${(m.notes || []).map((x) => `<div class="note"><span class="k">${day(x.ts)}</span>${esc(x.text)}</div>`).join('')}
     ${!canAdd ? '' : ord.noteFor === m.id
       ? `<div class="add-row"><input id="mf-note" maxlength="300" autocomplete="off" placeholder="덧붙일 내용" value="${esc(ord.noteText || '')}"><button type="button" data-act="note-save">저장</button></div>`
@@ -1361,8 +1377,6 @@ function renderMemoStep() {
   const loading = ord.past?.error ? `<div class="od-err">메모를 불러오지 못했습니다: ${esc(ord.past.error)}</div>` : list ? '' : '<div class="hint2">불러오는 중…</div>';
   const save = '<div class="od-actions"><button type="button" data-act="memo-save">메모 저장</button></div>';
   const err = `<div class="od-err">${esc(ord.err)}</div>`;
-  if (ord.edit) return `${orderHead(false)}${memoForm()}${err}
-    <div class="od-actions"><button type="button" class="back" data-act="edit-cancel">뒤로</button><button type="button" data-act="edit-save">고친 내용 저장</button></div>`;
   if (o) return `${orderHead(false)}
     <div><b class="${o.side === 'buy' ? 'up' : 'down'}">${sideName(o.side)}</b> ${won(o.qty ?? o.ordQty)}주 <span class="code">주문번호 ${esc(o.ordNo)}</span></div>
     ${own ? memoItem(own, true) + err : `${pastMemos()}${memoForm()}${err}${save}`}`;
@@ -1377,9 +1391,11 @@ function renderMemoStep() {
     <div class="hint2">거래일·가격·수량은 비워도 됩니다. 저장한 뒤에도 고치거나 덧붙일 수 있습니다.</div>`;
 }
 async function saveMemo() {
-  const o = ord.order;
-  await postJson('/api/memos', { market: ord.item.market, code: ord.item.code, name: ord.item.name, side: ord.side, memo: ord.memo[ord.side], ...(o ? { ordNo: o.ordNo, orderTs: o.orderTs } : ord.trade) });
-  if (curView === 'orders') loadOrders();
+  // 판 거래의 매도 주문이 하나면 그 주문에, 여러 건이거나 모르면 거래일로 남긴다
+  const t = ord.step === 'trade' ? ord.trade : null;
+  const o = ord.order || (t?.orders.length === 1 ? t.orders[0] : null);
+  const where = o ? { ordNo: o.ordNo, orderTs: o.orderTs, orderDate: o.orderDate } : t ? { tradeDate: t.date, price: t.sellPrice, qty: t.qty } : ord.trade;
+  await postJson('/api/memos', { market: ord.item.market, code: ord.item.code, name: ord.item.name, side: ord.side, memo: ord.memo[ord.side], ...where });
   toastMsg('메모를 저장했습니다.');
 }
 
@@ -1451,8 +1467,13 @@ function renderOrder() {
       ${authInput('place')}
       <div class="od-err">${esc(ord.err)}</div>
       <div class="od-actions"><button type="button" class="back" data-act="close">닫기</button><button type="button" class="go ${o.side}" data-act="modify">정정 주문 실행</button></div>`;
+  } else if (ord.edit) {
+    html = `${orderHead(false)}${memoForm()}<div class="od-err">${esc(ord.err)}</div>
+      <div class="od-actions"><button type="button" class="back" data-act="edit-cancel">뒤로</button><button type="button" data-act="edit-save">고친 내용 저장</button></div>`;
   } else if (ord.step === 'memo') {
     html = renderMemoStep();
+  } else if (ord.step === 'trade') {
+    html = renderTradeStep();
   } else if (ord.step === 'cancel') {
     const o = ord.target;
     html = `<div class="od-head"><b>주문 취소</b>${modeBadge()}<button class="x" data-act="close" title="닫기">✕</button></div>
@@ -1522,15 +1543,17 @@ dlg.addEventListener('click', async (e) => {
   if (b.dataset.mtag) { const m = draftMemo(); m.tag = m.tag === b.dataset.mtag ? undefined : b.dataset.mtag; return renderOrder(); }
   if (b.dataset.mplan) { const m = draftMemo(), v = b.dataset.mplan === 'true'; m.asPlanned = m.asPlanned === v ? undefined : v; return renderOrder(); }
   if (b.dataset.edit) {
-    const m = (Array.isArray(ord.past) && ord.past.find((x) => x.id === b.dataset.edit)) || ord.order?.memo;
-    const { tag, why, wrongIf, exitPlan, asPlanned } = m;
-    ord.edit = { id: m.id, side: m.side, draft: { tag, why, wrongIf, exitPlan, asPlanned } }; ord.noteFor = null; ord.err = '';
+    const shown = [...(Array.isArray(ord.past) ? ord.past : []), ...(ord.trade?.buyMemos || []), ...(ord.trade?.sellMemos || []), ord.order?.memo];
+    const m = shown.find((x) => x?.id === b.dataset.edit);
+    const { tag, why, wrongIf, exitPlan, asPlanned, lesson } = m;
+    ord.edit = { id: m.id, side: m.side, draft: { tag, why, wrongIf, exitPlan, asPlanned, lesson } }; ord.noteFor = null; ord.err = '';
     return renderOrder();
   }
   if (b.dataset.note) { ord.noteFor = b.dataset.note; ord.noteText = ''; ord.err = ''; renderOrder(); document.getElementById('mf-note')?.focus(); return; }
   const act = b.dataset.act;
   if (act === 'close') return closeOrder();
   if (act === 'memo-toggle') { ord.memoOpen = !ord.memoOpen; renderOrder(); if (ord.memoOpen) dlg.querySelector('.memo-form').scrollIntoView({ block: 'nearest' }); return; }
+  if (act === 'memo-stock') return openMemo(ord.item);
   if (act === 'edit-cancel') { ord.edit = null; ord.err = ''; return renderOrder(); }
   if (act === 'memo-order') { const o = ord.result.order; return openMemo(ord.item, { ...o, ordNo: ord.result.ordNo }); }
   if (act === 'all') { const h = heldOf(ord.item.market, ord.item.code); ord.qty = String(h?.sellableQty ?? h?.qty ?? ''); return renderOrder(); }
@@ -1550,23 +1573,22 @@ dlg.addEventListener('click', async (e) => {
       const o = ord;
       await saveMemo();
       if (ord !== o) return;
-      if (o.order) return closeOrder();
-      o.memo = { buy: {}, sell: {} }; o.trade = {}; o.err = '';
-      await loadPastMemos(o);
+      if (o.order) { closeOrder(); afterMemoChange(o); return; }
+      o.memo = { buy: {}, sell: {} }; o.err = '';
+      if (o.step !== 'trade') o.trade = {};
+      await afterMemoChange(o);
       if (ord !== o) return;
     } else if (act === 'edit-save') {
       const o = ord;
       await postJson('/api/memos/edit', { id: o.edit.id, memo: o.edit.draft });
-      if (curView === 'orders') loadOrders();
       o.edit = null; o.err = '';
-      await loadPastMemos(o);
+      await afterMemoChange(o);
       if (ord !== o) return;
     } else if (act === 'note-save') {
       const o = ord;
       await postJson('/api/memos/note', { id: o.noteFor, text: o.noteText });
-      if (curView === 'orders') loadOrders();
       o.noteFor = null; o.noteText = ''; o.err = '';
-      await loadPastMemos(o);
+      await afterMemoChange(o);
       if (ord !== o) return;
     } else if (act === 'cancel') {
       const r = await postJson('/api/order/cancel', { ordNo: ord.target.ordNo, code: document.getElementById('od-pin').value });
@@ -1613,19 +1635,114 @@ function statusCell(o) {
   const fill = st.filledQty ? sub(`${won(st.filledQty)}/${won(st.ordQty)}주 · 평균 ${fmtPx(o.market, st.fillPrice)}`) : (st.remainQty ? sub(`남은 ${won(st.remainQty)}주`) : '');
   return `<span class="st ${stClass[st.label] || ''}">${esc(st.label)}</span>${fill}`;
 }
-// 지난 주문: 기록 파일에서 읽으므로 체결 여부는 모른다. 나중에 메모를 달거나 고치는 용도
+// 지난 주문: 이 앱 기록과 키움 주문 내역(영웅문 포함)을 합쳐 3개월씩 본다
+let pastPage = 0;
+let jFresh = false; // 새로고침 버튼을 누른 뒤 첫 조회는 서버 캐시를 비움
+const takeFresh = () => { const f = jFresh ? '&fresh=1' : ''; jFresh = false; return f; };
+const MAX_PERIOD_PAGE = 20;
+function periodPager(el, r, go) {
+  const d = (v) => v.replace(/-/g, '. ') + '.';
+  el.innerHTML = `<button type="button" data-d="1" ${r.page >= MAX_PERIOD_PAGE ? 'disabled' : ''}>‹ 이전 3개월</button><span>${d(r.start)} ~ ${d(r.end)}</span><button type="button" data-d="-1" ${r.page ? '' : 'disabled'}>다음 3개월 ›</button>`;
+  el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => go(r.page + Number(b.dataset.d))));
+}
+const partErrors = (errors) => Object.entries(errors || {}).filter(([, v]) => v).map(([k, v]) => `${k === 'us' ? '미국' : '국내'}: ${v}`).join(' / ');
+const stockCell = (o) => `<div class="name">${esc(o.market === 'us' ? o.code : (o.name || o.code))}</div>${sub(esc(o.market === 'us' ? (o.name || '') : o.code))}`;
 async function loadPastOrders() {
-  const el = document.getElementById('orders-past');
-  let items;
-  try { items = (await getJson('/api/order/past')).items; }
+  const el = document.getElementById('orders-past'), page = pastPage;
+  let r;
+  try { r = await getJson(`/api/order/past?page=${page}${takeFresh()}`); }
   catch (e) { el.innerHTML = `<tbody><tr><td class="error">지난 주문 조회 실패: ${esc(e.message)}</td></tr></tbody>`; return; }
-  el.innerHTML = items.length ? `<thead><tr><th class="nosort">주문일</th><th class="nosort">종목</th><th class="nosort">구분</th><th class="nosort">주문가</th><th class="nosort">수량</th><th class="nosort">메모</th></tr></thead><tbody>${items.map((o, i) => `
-    <tr><td>${new Date(o.ts).toLocaleDateString('ko-KR')}${sub(new Date(o.ts).toLocaleTimeString('ko-KR'))}</td>
-      <td><div class="name">${esc(o.market === 'us' ? o.code : (o.name || o.code))}</div>${sub(esc(o.market === 'us' ? (o.name || '') : o.code))}</td>
-      <td class="${o.side === 'buy' ? 'up' : 'down'}">${sideName(o.side)}${o.cancelled ? sub('취소함') : ''}</td>
+  if (page !== pastPage) return; // 그사이 다른 기간으로 넘어감
+  const errs = partErrors(r.errors);
+  document.getElementById('orders-past-err').textContent = errs ? `일부 조회 안 됨 — ${errs}` : '';
+  const result = (o) => (!o.result ? `<span class="st">${o.cancelled ? '취소 접수' : '체결 정보 없음'}</span>`
+    : `<span class="st ${{ '체결': 'done', '일부 체결': 'part' }[o.result.label] || ''}">${esc(o.result.label)}</span>${o.result.filledQty ? sub(`${won(o.result.filledQty)}/${won(o.result.ordQty)}주 · 평균 ${fmtPx(o.market, o.fillPrice)}`) : ''}`);
+  el.innerHTML = r.items.length ? `<thead><tr><th class="nosort">주문일</th><th class="nosort">종목</th><th class="nosort">구분</th><th class="nosort">주문가</th><th class="nosort">수량</th><th class="nosort">결과</th><th class="nosort">메모</th></tr></thead><tbody>${r.items.map((o, i) => `
+    <tr><td>${esc(o.day.replace(/-/g, '. '))}.${sub(esc([o.orderTs ? new Date(o.orderTs).toLocaleTimeString('en-GB') : o.time, o.source === 'app' ? '이 앱' : o.channel].filter(Boolean).join(' · ')))}</td>
+      <td>${stockCell(o)}</td>
+      <td class="${o.side === 'buy' ? 'up' : 'down'}">${sideName(o.side)}</td>
       <td>${o.priceType === 'limit' ? fmtPx(o.market, o.price) : '시장가'}</td>
-      <td>${won(o.qty)}</td><td>${memoCell(o, i)}</td></tr>`).join('')}</tbody>` : '<tbody><tr><td class="empty">지난 주문이 없습니다.</td></tr></tbody>';
-  bindMemoBtns(el, items);
+      <td>${won(o.qty)}</td><td>${result(o)}</td><td>${memoCell(o, i)}</td></tr>`).join('')}</tbody>` : '<tbody><tr><td class="empty">이 기간에는 지난 주문이 없습니다.</td></tr></tbody>';
+  bindMemoBtns(el, r.items);
+  periodPager(document.getElementById('orders-past-pager'), r, (p) => { pastPage = p; loadPastOrders(); });
+}
+
+// ---------- 매매 일지 ----------
+let jTab = 'trades', jPage = 0, jData = null;
+async function loadJournal() {
+  const tab = jTab, page = jPage, el = document.getElementById('journal');
+  document.querySelectorAll('#journal-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  let r;
+  try { r = await getJson(tab === 'trades' ? `/api/journal/trades?page=${page}${takeFresh()}` : `/api/journal/holdings?x=1${takeFresh()}`); }
+  catch (e) { if (tab === jTab) el.innerHTML = `<tbody><tr><td class="error">매매 일지 조회 실패: ${esc(e.message)}</td></tr></tbody>`; return; }
+  if (tab !== jTab || page !== jPage) return;
+  jData = r;
+  const errs = partErrors(r.errors);
+  document.getElementById('journal-err').textContent = errs ? `일부 조회 안 됨 — ${errs}` : '';
+  (tab === 'trades' ? renderTrades : renderJournalHoldings)(el, r);
+}
+const signedAmt = (market, n) => `<span class="${cls(n)}">${n > 0 ? '+' : n < 0 ? '-' : ''}${fmtAmt(market, Math.abs(n))}</span>`;
+const memoShort = (list) => (list.length ? esc([list[0].tag, list[0].why].filter(Boolean).join(' · ') || '메모 보기') + (list.length > 1 ? ` 외 ${list.length - 1}` : '') : '+ 메모');
+const memoBtn = (list) => `<button type="button" class="memo-btn">${memoShort(list)}</button>`;
+function renderTrades(el, r) {
+  document.getElementById('journal-sum').innerHTML = ['us', 'dom'].filter((m) => r.totals[m]).map((m) => {
+    const t = r.totals[m];
+    return `${m === 'us' ? '미국' : '국내'} ${t.count}건 (이익 ${t.wins}건) ${signedAmt(m, t.pl)}`;
+  }).join(' · ');
+  el.innerHTML = r.items.length ? `<thead><tr><th class="nosort">판 날</th><th class="nosort">종목</th><th class="nosort">수량</th><th class="nosort">산 가격 → 판 가격</th><th class="nosort">손익</th><th class="nosort">살 때 생각</th><th class="nosort">팔 때 생각</th><th class="nosort">계획대로</th></tr></thead><tbody>${r.items.map((t, i) => {
+    const plan = t.sellMemos.find((m) => m.asPlanned !== undefined)?.asPlanned;
+    return `<tr class="jrow" data-i="${i}"><td>${esc(t.date.replace(/-/g, '. '))}.</td><td>${stockCell(t)}</td><td>${won(t.qty)}</td>
+      <td>${fmtPx(t.market, t.buyPrice)} → ${fmtPx(t.market, t.sellPrice)}</td>
+      <td>${signedAmt(t.market, t.pl)}${sub(pct(t.plRate))}</td>
+      <td>${memoBtn(t.buyMemos)}</td><td>${memoBtn(t.sellMemos)}</td><td>${plan === undefined ? '-' : plan ? '예' : '아니오'}</td></tr>`;
+  }).join('')}</tbody>` : '<tbody><tr><td class="empty">이 기간에 판 거래가 없습니다.</td></tr></tbody>';
+  el.querySelectorAll('.jrow').forEach((tr) => tr.addEventListener('click', () => openTrade(r.items[tr.dataset.i])));
+  const pager = document.getElementById('journal-pager');
+  pager.hidden = false;
+  periodPager(pager, r, (p) => { jPage = p; loadJournal(); });
+}
+function renderJournalHoldings(el, r) {
+  const none = r.items.filter((h) => !h.buyMemos.length).length;
+  document.getElementById('journal-sum').textContent = r.items.length ? `${r.items.length}종목${none ? ` · 메모 없는 종목 ${none}개` : ''}` : '';
+  document.getElementById('journal-pager').hidden = true;
+  const cell = (v) => `<td class="jtxt">${v ? esc(v) : '-'}</td>`;
+  el.innerHTML = r.items.length ? `<thead><tr><th class="nosort">종목</th><th class="nosort">수익률</th><th class="nosort">평균단가 → 현재가</th><th class="nosort">산 이유</th><th class="nosort">틀린 기준</th><th class="nosort">팔 계획</th></tr></thead><tbody>${r.items.map((h, i) => {
+    const last = (k) => h.buyMemos.find((m) => m[k])?.[k]; // 칸마다 가장 최근에 쓴 것
+    return `<tr class="jrow" data-i="${i}"><td>${stockCell(h)}</td><td>${pct(h.profitRate)}${sub(signedAmt(h.market, h.profit))}</td>
+      <td>${fmtPx(h.market, h.avgPrice)} → ${fmtPx(h.market, h.curPrice)}</td><td>${memoBtn(h.buyMemos)}</td>${cell(last('wrongIf'))}${cell(last('exitPlan'))}</tr>`;
+  }).join('')}</tbody>` : '<tbody><tr><td class="empty">보유 종목이 없습니다.</td></tr></tbody>';
+  el.querySelectorAll('.jrow').forEach((tr) => tr.addEventListener('click', () => { const h = r.items[tr.dataset.i]; openMemo({ market: h.market, code: h.code, name: h.name }); }));
+}
+document.querySelectorAll('#journal-tabs button').forEach((b) => b.addEventListener('click', () => {
+  jTab = b.dataset.tab;
+  document.getElementById('journal').innerHTML = '<tbody><tr><td class="empty">불러오는 중…</td></tr></tbody>';
+  document.getElementById('journal-sum').textContent = '';
+  loadJournal();
+}));
+// 판 거래 하나: 결과와 살 때·팔 때 메모를 나란히
+function openTrade(t) {
+  ord = { step: 'trade', item: { market: t.market, code: t.code, name: t.name }, trade: t, side: 'sell', memo: { buy: {}, sell: {} }, past: null, err: '' };
+  renderOrder();
+  if (!dlg.open) dlg.showModal();
+}
+function renderTradeStep() {
+  const t = ord.trade, err = `<div class="od-err">${esc(ord.err)}</div>`;
+  return `${orderHead(false)}
+    <div class="od-sum"><span class="big">${signedAmt(t.market, t.pl)}</span> ${pct(t.plRate)}
+      <div class="code">${esc(t.date.replace(/-/g, '. '))}. 매도 ${won(t.qty)}주 · ${fmtPx(t.market, t.buyPrice)} → ${fmtPx(t.market, t.sellPrice)}</div>
+      <div class="code">수수료·세금 ${fmtAmt(t.market, t.fee)}${t.plKrw != null ? ` · 환율까지 반영한 원화 손익 ${won(t.plKrw)}원` : ''}</div></div>
+    <div class="memo-past"><b>살 때 쓴 메모</b>${t.buyMemos.map((m) => memoItem(m, true)).join('') || '<div class="hint2">살 때 쓴 메모가 없습니다.</div>'}
+      <div class="hint2"><button type="button" data-act="memo-stock">이 종목에 메모 쓰기</button></div></div>
+    ${t.sellMemos.length ? `<div class="memo-past"><b>팔 때 쓴 메모</b>${t.sellMemos.map((m) => memoItem(m, true)).join('')}
+      <div class="hint2">배운 점은 메모의 고치기에서 적을 수 있습니다.</div></div>${err}` : `${memoForm()}${err}<div class="od-actions"><button type="button" data-act="memo-save">메모 저장</button></div>`}`;
+}
+// 메모가 바뀐 뒤 뒤쪽 화면과 열린 창을 새로 고침
+async function afterMemoChange(o) {
+  if (curView === 'orders') { loadOrders(); loadPastOrders(); }
+  if (o.step !== 'trade') { if (curView === 'journal') loadJournal(); return loadPastMemos(o); }
+  await loadJournal();
+  const t = o.trade;
+  o.trade = jData?.items.find((x) => x.date === t.date && x.market === t.market && x.code === t.code) || t;
 }
 let ordersTimer = 0;
 let ordersData = null;
@@ -1684,7 +1801,6 @@ async function loadOrders(fresh = false) {
         <td>${statusCell({ ...o, ok: true })}${sub('주문번호 ' + esc(o.ordNo))}</td>
         <td>${memoCell(o, i)}</td></tr>`).join('')}</tbody>` : '';
     bindMemoBtns(document.getElementById('orders-others'), others);
-    await loadPastOrders();
   } catch (e) {
     el.innerHTML = `<tbody><tr><td class="error">주문 내역 조회 실패: ${esc(e.message)}</td></tr></tbody>`;
   }

@@ -8,6 +8,7 @@ const { createWebSearch } = require('./websearch');
 const { ChatAgent } = require('./chat');
 const { OrderService, OrderError } = require('./order');
 const { MemoStore, MemoError } = require('./memo');
+const { Journal } = require('./journal');
 const { MarketClock } = require('./market');
 const { AutoTrader, AutoTradeError } = require('./autotrade');
 const fs = require('fs');
@@ -823,7 +824,8 @@ async function handleOrder(req, res, url) {
         const r = await orders.todayWithStatus({ fresh: url.searchParams.get('fresh') === '1' });
         return json(200, { ...attachMemos(r), errors: r.errors });
       }
-      if (url.pathname === '/api/order/past') return json(200, { items: attachMemos({ orders: orders.enabled ? orders.pastOrders(100) : [], others: [] }).items });
+      if (url.pathname === '/api/order/past' && url.searchParams.get('fresh') === '1') journal.clearCache();
+      if (url.pathname === '/api/order/past') return json(200, publicOrders(await journal.pastOrders(url.searchParams.get('page'))));
       return json(404, { error: '없는 주소입니다.' });
     }
     if (req.method !== 'POST') return json(405, { error: '허용되지 않은 메서드입니다.' });
@@ -845,6 +847,7 @@ async function handleOrder(req, res, url) {
     if (url.pathname === '/api/order/place') {
       const r = await orders.place(body, meta);
       pfCache = { at: 0, data: null }; // 잔고가 바뀌었을 수 있음
+      journal.clearCache();
       // 메모는 주문이 접수된 뒤에 저장. 실패해도 주문 결과는 그대로 알림
       try {
         const row = orders.todayOrders().find((x) => x.ok && x.market === r.order.market && x.ordNo === r.ordNo);
@@ -871,6 +874,22 @@ async function handleOrder(req, res, url) {
 // ---------- 매매 메모 ----------
 const memos = new MemoStore({ mode: MODE });
 const memoHits = [];
+const journal = new Journal({ callTr, memos, orders, getPortfolio: getPortfolioCached });
+const publicOrders = (r) => ({ ...r, items: r.items.map((o) => ({ ...o, ip: undefined })) });
+
+async function handleJournal(req, res, url) {
+  const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  if (req.method !== 'GET') return json(405, { error: '허용되지 않은 메서드입니다.' });
+  try {
+    if (url.searchParams.get('fresh') === '1') journal.clearCache();
+    if (url.pathname === '/api/journal/trades') return json(200, await journal.trades(url.searchParams.get('page')));
+    if (url.pathname === '/api/journal/holdings') return json(200, await journal.holdings());
+    return json(404, { error: '없는 주소입니다.' });
+  } catch (e) {
+    console.error('[오류] 매매 일지:', e.message);
+    return json(502, { error: e.message });
+  }
+}
 
 // 오늘 주문 목록에 메모 붙이기. 메모를 못 읽어도 주문 내역은 보여 준다
 function attachMemos({ orders: own, others }) {
@@ -889,9 +908,15 @@ function markCancelled(list) {
     && c.ts >= m.orderTs && new Date(c.ts) - new Date(m.orderTs) < 24 * 3600_000) }));
 }
 
-// 주문을 번호로 찾아 가격·수량을 서버가 채움. orderTs 를 주면 지난 주문까지 찾고, 이 앱 주문이 아니면 오늘 영웅문 등에서 낸 주문을 찾음
-async function findOrderForMemo({ market, ordNo: no, orderTs }) {
+// 주문을 번호로 찾아 가격·수량을 서버가 채움. 이 앱의 지난 주문은 orderTs, 밖에서 낸 지난 주문은 orderDate 로 찾고,
+// 둘 다 없으면 오늘 주문(이 앱 먼저, 그다음 영웅문 등)에서 찾음
+async function findOrderForMemo({ market, ordNo: no, orderTs, orderDate }) {
   const ordNo = String(no);
+  if (orderDate && !orderTs) {
+    const past = await journal.findOrder(market, ordNo, String(orderDate));
+    if (!past) throw new MemoError('주문을 찾을 수 없습니다. 종목 메모로 남겨 주세요.', 404);
+    return { ...past, price: past.price || past.fillPrice };
+  }
   const own = (orderTs ? [...orders.todayOrders(), ...orders.pastOrders()] : orders.todayOrders())
     .find((x) => x.ok && x.market === market && x.chain.includes(ordNo) && (!orderTs || x.ts === orderTs));
   if (own) return { ...own, orderTs: own.ts };
@@ -1093,6 +1118,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify(data));
   }
   if (url.pathname.startsWith('/api/order/')) return handleOrder(req, res, url);
+  if (url.pathname.startsWith('/api/journal/')) return handleJournal(req, res, url);
   if (url.pathname === '/api/memos' || url.pathname.startsWith('/api/memos/')) return handleMemos(req, res, url);
   if (url.pathname === '/api/auto' || url.pathname.startsWith('/api/auto/')) return handleAuto(req, res, url);
 

@@ -198,7 +198,7 @@ class OrderService {
   todayOrders() { return this.ordersOf(this.todayRows()); }
 
   // 지난 날짜에 이 앱에서 접수된 주문 (최신순). 주문번호는 날마다 다시 쓰이므로 하루씩 따로 묶는다
-  pastOrders(limit = Infinity) {
+  pastOrders() {
     const today = kstDate(new Date()), days = new Map();
     for (const x of this.readLog()) {
       const day = kstDate(new Date(x.ts));
@@ -206,7 +206,7 @@ class OrderService {
       if (!days.has(day)) days.set(day, []);
       days.get(day).push(x);
     }
-    return [...days.values()].reverse().flatMap((rows) => this.ordersOf(rows)).filter((x) => x.ok).slice(0, limit);
+    return [...days.values()].reverse().flatMap((rows) => this.ordersOf(rows)).filter((x) => x.ok);
   }
 
   ordersOf(rows) {

@@ -76,7 +76,6 @@ test('지난 주문: 날짜별로 묶어 최신순, 실패·다른 모드·오�
   const list = svc.pastOrders();
   assert.deepEqual(list.map((x) => [x.ordNo, x.price, x.cancelled]), [['1', 90, true], ['1', 100, false]]);
   assert.ok(list[0].ts > list[1].ts);
-  assert.equal(svc.pastOrders(1).length, 1);
 });
 
 // ---------- 입력 검증 ----------

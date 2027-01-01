@@ -3,7 +3,7 @@
 //  - 키움 API 에는 메모 기능이 없어 DATA_DIR/memos.jsonl 에 저장한다
 //  - 파일에는 추가만 한다: 고치면(edit) 새 내용을 쌓고 화면에는 마지막 내용과 고친 날을 보여 준다. 이전 내용은 파일에 남는다
 //  - 주문과 함께 쓴 메모는 주문이 접수된 뒤에 저장한다. 메모가 잘못됐거나 저장에 실패해도 주문을 막지 않는다
-//  - 주문번호는 날마다 다시 쓰이므로 주문 시각(orderTs)까지 같아야 같은 주문으로 본다
+//  - 주문번호는 날마다 다시 쓰이므로 주문 시각(orderTs, 밖에서 낸 주문은 주문일 orderDate)도 맞아야 같은 주문으로 본다
 //  - 챗봇에는 메모를 넘기지 않는다 (외부 LLM 으로 전송되므로)
 
 const fs = require('fs');
@@ -14,7 +14,7 @@ const TAGS = {
   buy: ['실적', '저평가', '추세', '적립식', '뉴스', '추가매수', '기타'],
   sell: ['목표 도달', '손절', '이유가 사라짐', '돈이 필요', '불안해서'],
 };
-const CONTENT_KEYS = ['tag', 'why', 'wrongIf', 'exitPlan', 'asPlanned'];
+const CONTENT_KEYS = ['tag', 'why', 'wrongIf', 'exitPlan', 'asPlanned', 'lesson'];
 const TEXT_MAX = 300;
 const DAY_MS = 24 * 3600_000;
 
@@ -22,6 +22,9 @@ class MemoError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
 
+const kstDay = (t) => new Date(new Date(t).getTime() + 9 * 3600_000).toISOString().slice(0, 10);
+// 메모가 가리키는 거래일: 직접 쓴 거래일 → 주문일 → 쓴 날
+const tradeDay = (m) => m.tradeDate || m.orderDate || kstDay(m.orderTs || m.ts);
 const normNo = (v) => String(v ?? '').trim().replace(/^0+(?=\d)/, '');
 const oneLine = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 
@@ -33,7 +36,7 @@ function cleanContent(side, input, strict) {
     if (TAGS[side].includes(src.tag)) out.tag = src.tag;
     else if (strict) throw new MemoError('알 수 없는 태그입니다.');
   }
-  for (const k of side === 'buy' ? ['why', 'wrongIf', 'exitPlan'] : ['why']) {
+  for (const k of side === 'buy' ? ['why', 'wrongIf', 'exitPlan'] : ['why', 'lesson']) {
     const t = oneLine(src[k]);
     if (strict && t.length > TEXT_MAX) throw new MemoError(`한 칸에 ${TEXT_MAX}자까지 쓸 수 있습니다.`);
     if (t) out[k] = t.slice(0, TEXT_MAX);
@@ -71,11 +74,10 @@ class MemoStore {
 
   // 한 종목의 메모. 거래한 날(없으면 쓴 날) 최신순, 같은 날이면 나중에 쓴 것 먼저
   forStock(market, code) {
-    const day = (m) => m.tradeDate || new Date(new Date(m.ts).getTime() + 9 * 3600_000).toISOString().slice(0, 10);
-    return this.all().filter((m) => m.market === market && m.code === code).reverse().sort((a, b) => day(b).localeCompare(day(a)));
+    return this.all().filter((m) => m.market === market && m.code === code).reverse().sort((a, b) => tradeDay(b).localeCompare(tradeDay(a)));
   }
 
-  // 주문 목록에 메모 붙이기. 이 앱 주문은 주문 시각으로, 밖에서 낸 주문은 시각이 정확하지 않아 최근 24시간으로 구분
+  // 주문 목록에 메모 붙이기. 이 앱 주문은 주문 시각으로, 밖에서 낸 주문은 주문일로 구분
   attach(orders) {
     const memos = this.all().filter((m) => m.ordNo);
     return orders.map((o) => ({ ...o, memo: memos.find((m) => isSameOrder(m, o)) || null }));
@@ -141,7 +143,7 @@ class MemoStore {
     const memo = {
       type: 'memo', id: crypto.randomUUID(), ts: new Date().toISOString(), mode: this.mode,
       market: o.market, code: o.code, name: o.name || '', side: o.side,
-      ordNo: o.ordNo || undefined, orderTs: o.orderTs || undefined, tradeDate: o.tradeDate || undefined,
+      ordNo: o.ordNo || undefined, orderTs: o.orderTs || undefined, orderDate: o.orderDate || undefined, tradeDate: o.tradeDate || undefined,
       priceType: o.priceType || undefined, price: o.price || undefined, qty: o.qty || undefined,
       ...content,
     };
@@ -157,7 +159,10 @@ class MemoStore {
 
 function isSameOrder(memo, o) {
   if (memo.market !== o.market || memo.code !== o.code || normNo(memo.ordNo) !== normNo(o.ordNo)) return false;
-  return o.orderTs && memo.orderTs ? memo.orderTs === o.orderTs : Date.now() - new Date(memo.ts) < DAY_MS;
+  if (o.orderTs && memo.orderTs) return memo.orderTs === o.orderTs;
+  // 미국 주문은 자정 무렵 날짜가 하루 어긋날 수 있어 하루 차이까지 같은 주문으로 봄
+  const day = o.orderDate || kstDay(o.orderTs || Date.now());
+  return Math.abs(new Date(tradeDay(memo)) - new Date(day)) <= DAY_MS;
 }
 
-module.exports = { MemoStore, MemoError, TAGS };
+module.exports = { MemoStore, MemoError, TAGS, tradeDay, normNo };
