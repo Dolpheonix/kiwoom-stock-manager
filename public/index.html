@@ -781,9 +781,27 @@ function renderDetail(it, q) {
       <div class="head-right">${orderBtns(it.market, it.code, it.name)}<button class="close" title="닫기">✕</button></div>
     </div>
     <div class="facts">${facts.map(([k, v]) => `<span>${k}<b>${v}</b></span>`).join('')}</div>
+    ${isUs ? '' : '<div class="facts fund"><span>지표 불러오는 중…</span></div>'}
     <div class="chart-box"></div>`;
+  if (!isUs) loadFundamentals(it, detailEl.querySelector('.fund'));
   detailEl.querySelector('.close').addEventListener('click', closeDetail);
   mountDetailChart(detailEl.querySelector('.chart-box'), it, held?.avgPrice || 0);
+}
+
+// 국내 종목의 기본 지표. 시세보다 늦거나 실패해도 나머지 화면은 그대로 쓸 수 있게 따로 불러온다
+async function loadFundamentals(it, el) {
+  try {
+    const d = await getJson(`/api/fundamentals?market=dom&code=${encodeURIComponent(it.code)}`);
+    const times = (v) => (v == null ? '-' : v.toLocaleString('ko-KR', { maximumFractionDigits: 2 }) + '배');
+    const krw = (v) => (v == null ? '-' : won(v) + '원');
+    if (Object.values(d).every((v) => v == null)) { el.innerHTML = '<span>PER·PBR·ROE 없음 (ETF, 우선주 등은 제공되지 않습니다)</span>'; return; }
+    const rows = [
+      ['PER <a class="help" href="#guide/metrics" title="PER·PBR·ROE 설명" aria-label="PER·PBR·ROE 설명">?</a>', d.per == null && d.eps < 0 ? '적자' : times(d.per)],
+      ['PBR', times(d.pbr)], ['ROE', d.roe == null ? '-' : d.roe + '%'], ['EPS', krw(d.eps)], ['BPS', krw(d.bps)],
+    ];
+    el.title = '키움이 외부 업체에서 받아 주 1회나 실적 발표 때 갱신하는 값입니다.';
+    el.innerHTML = rows.map(([k, v]) => `<span>${k}<b>${v}</b></span>`).join('');
+  } catch (e) { el.innerHTML = `<span>지표 조회 실패: ${esc(e.message)}</span>`; }
 }
 
 function mountDetailChart(boxEl, it, avgPrice) {

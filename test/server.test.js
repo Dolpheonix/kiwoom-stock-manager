@@ -164,6 +164,20 @@ test('서버 통합', async (t) => {
     assert.equal((await s.post('/api/journal/trades', {})).status, 405);
   });
 
+  await t.test('기본 지표: 일반·적자·값 없음 구분, 다시 부르면 기억한 값, 미국은 400', async () => {
+    const get = async (code) => (await s.get(`/api/fundamentals?market=dom&code=${code}`)).json();
+    assert.deepEqual(await get('005930'), { per: 26.89, pbr: 2.76, roe: 10.9, eps: 6564, bps: 63997 });
+    assert.deepEqual(await get('011170'), { per: null, pbr: 0.21, roe: -15.1, eps: -47624, bps: 298452 });
+    assert.deepEqual(await get('005935'), { per: null, pbr: null, roe: null, eps: null, bps: null });
+    await get('005930');
+    assert.equal(s.kiwoomCalls().filter((x) => x.apiId === 'ka10001' && x.body.stk_cd === '005930').length, 1);
+    assert.equal((await s.get('/api/fundamentals?market=us&code=NVDA')).status, 400);
+    // 주문·자동매매가 쓰는 시세 조회에는 지표 조회를 얹지 않음
+    const before = s.kiwoomCalls().filter((x) => x.apiId === 'ka10001').length;
+    assert.equal((await s.get('/api/quote?market=dom&code=000660')).status, 200);
+    assert.equal(s.kiwoomCalls().filter((x) => x.apiId === 'ka10001').length, before);
+  });
+
   await t.test('챗봇: 키가 없으면 꺼짐 안내(503)', async () => {
     const st = await (await s.get('/api/chat')).json();
     assert.equal(st.enabled, false);

@@ -35,7 +35,7 @@ class ChatAgent {
         market: x.market, code: x.code, name: x.name, ename: x.ename || undefined, exchange: x.exchange || x.marketName, sector: x.sector || undefined,
       }))),
 
-      fn('get_quote', '종목의 현재가, 등락률, 시가/고가/저가, 거래량, 시가총액(미국은 52주 최고/최저 포함)을 조회한다.', marketCode, ['market', 'code'],
+      fn('get_quote', '종목의 현재가, 등락률, 시가/고가/저가, 거래량, 시가총액(미국은 52주 최고/최저 포함)을 조회한다. 국내 종목은 fundamentals 에 PER(배), PBR(배), ROE(%), EPS(원), BPS(원)도 있다. null 은 값이 없다는 뜻이며, eps 가 음수면 적자라 PER 이 없는 것이고 모두 null 이면 ETF·우선주처럼 제공되지 않는 종목이다.', marketCode, ['market', 'code'],
         async ({ market, code }) => this.d.getQuote(market === 'us' ? 'us' : 'dom', normCode(code, market))),
 
       fn('get_chart_summary', '종목의 기간별 수익률, 이동평균(5/20/60/120), RSI, 변동성, 고점 대비 하락률, 거래량 추이를 요약해서 돌려준다. 추세/기술적 질문에 사용.', {

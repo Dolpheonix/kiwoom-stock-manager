@@ -16,6 +16,8 @@ const fixtures = {
   ust21110: () => ({ result_list: [{ crnc_code: 'USD', fc_entra: '100.00', fc_ord_alowa: '100.00', fc_pymn_alowa: '100.00' }] }),
   ust21160: () => ({ usd_exch_rate: '1,400.00', d0_setl_dt: '20261228', d0_usd_fx_entr: '100.000' }),
   ka10095: () => ({ atn_stk_infr: [{ stk_cd: '005930', stk_nm: '삼성전자', cur_prc: '+100000', pred_pre: '+1000', flu_rt: '+1.01', trde_qty: '1000', open_pric: '99000', high_pric: '101000', low_pric: '98000', mac: '5970000' }] }),
+  // 기본 지표: 일반 / 적자(PER 빈칸) / 우선주·ETF(모두 빈칸)
+  ka10001: (n, b) => ({ stk_cd: b.stk_cd, per: '', eps: '', roe: '', pbr: '', bps: '', ...{ '005930': { per: '26.89', eps: '6564', roe: '10.9', pbr: '2.76', bps: '63997' }, '011170': { per: '', eps: '-47624', roe: '-15.1', pbr: '0.21', bps: '298452' } }[b.stk_cd] }),
   ka10099: () => ({ list: [] }),
   usa10099: () => ({ list: [] }),
   // 주문은 open 에 미체결로 쌓아 두고, 정정·취소하면 바꾼다 (ka10075 미체결 조회에 반영)
