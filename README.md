@@ -34,6 +34,7 @@ AWS EC2 서버에 올리는 방법은 [DEPLOY.md](DEPLOY.md)에 있습니다. �
 - `usa06011`~`usa06014` 미국주식 분/일/주/월봉 차트 (`usa10100`으로 거래소 조회)
 
 - `ka01300`/`ka01301`, `usa20200`/`usa20201` 국내·미국 관심종목 그룹과 종목
+- `ka10001` 국내 종목의 PER·PBR·ROE·EPS·BPS(미국 종목은 키움 API에 이 값이 없어 SEC 공시로 계산)
 - `ka10095` 국내 지정종목 시세(여러 종목 한 번에), `usa20100` 미국 현재가 종목정보
 
 국내와 미국 중 한쪽 조회가 실패해도 나머지는 그대로 표시됩니다.
@@ -48,7 +49,10 @@ AWS EC2 서버에 올리는 방법은 [DEPLOY.md](DEPLOY.md)에 있습니다. �
 
 - 이름, 코드, 티커, 영문명으로 찾을 수 있고, 국내 종목은 초성으로도 찾을 수 있습니다. 예: "삼성전자", "005930", "ㅅㅅㅈㅈ", "NVDA", "nvidia"
 - 후보는 코드나 이름이 정확히 일치하는 종목, 검색어로 시작하는 종목, 검색어가 포함된 종목 순서로 보여줍니다. 같은 검색 결과 안에서는 보유 종목과 관심종목이 위로 올라갑니다.
-- ↑↓ 키로 고르고 Enter로 선택합니다. 선택하면 현재가, 시가·고가·저가, 거래량, 시가총액, 미국 종목의 52주 최고·최저가, 보유 정보, 차트가 나옵니다.
+- ↑↓ 키로 고르고 Enter로 선택합니다. 선택하면 현재가, 시가·고가·저가, 거래량, 시가총액, 미국 종목의 52주 최고·최저가, PER·PBR·ROE·EPS·BPS, 보유 정보, 차트가 나옵니다.
+- PER·PBR·ROE·EPS·BPS는 보유 종목·관심종목·순위 표에서 행을 눌러 펼친 화면에도 나옵니다.
+- 미국 종목의 PER·PBR·ROE는 SEC 공시(XBRL)의 최근 4개 분기 이익과 분기 말 자본, 키움 현재가로 계산합니다(`sec.js`). `.env`에 `SEC_CONTACT=이메일`을 넣어야 켜집니다. SEC가 요청에 연락처를 적도록 요구하기 때문이며, SEC에는 연락처와 조회할 회사만 보냅니다. 공시 데이터는 하루 동안 기억합니다.
+- ETF, 상장한 지 얼마 안 된 회사, 달러로 공시하지 않는 외국 기업(TSMC, ASML 등)은 값이 없거나 일부만 나옵니다. 공시의 주식 수와 시세가 크게 어긋나면(ADR, 주식 분할 직후 등) 틀린 값을 내지 않도록 비워 둡니다.
 
 키움에는 이름으로 검색하는 API가 없습니다. 그래서 서버가 시작할 때 전체 종목 목록(국내 `ka10099`, 미국 `usa10099`, 약 1만 8천 종목)을 받아 두고 서버 안에서 검색합니다. 이 목록은 하루에 한 번 새로 받으므로, 글자를 칠 때마다 키움 API를 호출하지는 않습니다.
 
@@ -196,7 +200,7 @@ Google Authenticator, Microsoft Authenticator 같은 OTP 앱(TOTP, 30초·6자�
 
 ## AI 챗봇
 
-모든 화면 오른쪽 아래의 **AI** 버튼을 누르면 채팅 창이 열립니다. 계좌, 시세, 차트, 순위, 관심종목, 매매 메모, 판 거래를 직접 조회해서 답합니다. 예: "내 포트폴리오 요약해줘", "이 종목 최근 추세 어때?", "오늘 코스닥 거래대금 상위 알려줘", "이 종목 내가 왜 샀지?", "최근에 판 것들 계획대로 팔았어?".
+모든 화면 오른쪽 아래의 **AI** 버튼을 누르면 채팅 창이 열립니다. 계좌, 시세, 기본 지표(PER·PBR·ROE), 차트, 순위, 관심종목, 매매 메모, 판 거래를 직접 조회해서 답합니다. 예: "내 포트폴리오 요약해줘", "이 종목 최근 추세 어때?", "오늘 코스닥 거래대금 상위 알려줘", "이 종목 내가 왜 샀지?", "최근에 판 것들 계획대로 팔았어?".
 
 - `.env`에 `DEEPSEEK_API_KEY` 또는 `OPENAI_API_KEY`를 넣으면 켜집니다. 둘 다 있으면 `CHAT_PROVIDER`로 고르고, 모델은 `CHAT_MODEL`로 바꿉니다(기본 `deepseek-chat`, `gpt-5-mini`). OpenAI 추론 강도는 `CHAT_REASONING_EFFORT`로 정하며, 도구와 추론을 함께 쓰지 못하는 모델은 자동으로 추론을 끄고 다시 요청합니다.
 - `TAVILY_API_KEY` 또는 `BRAVE_API_KEY`를 넣으면 웹 검색(뉴스 등)도 씁니다. DeepSeek API에는 검색 기능이 없어서 별도 검색 API를 도구로 붙였습니다.
@@ -208,7 +212,7 @@ Google Authenticator, Microsoft Authenticator 같은 OTP 앱(TOTP, 30초·6자�
 구성:
 - `llm.js`: OpenAI Chat Completions 호환 공급자 클래스. `ChatProvider`를 바탕으로 `DeepSeekProvider`와 `OpenAIProvider`가 요청 옵션 차이만 바꿉니다. 외부 패키지 없이 스트리밍을 처리합니다.
 - `websearch.js`: 웹 검색 클래스 (`TavilySearch`, `BraveSearch`)
-- `chat.js`: 시스템 프롬프트, 조회 도구(`search_stock`, `get_quote`, `get_chart_summary`, `get_ranking`, `get_watchlist`, `get_trade_memos`, `get_closed_trades`, `web_search`), 도구 호출 루프
+- `chat.js`: 시스템 프롬프트, 조회 도구(`search_stock`, `get_quote`, `get_fundamentals`, `get_chart_summary`, `get_ranking`, `get_watchlist`, `get_trade_memos`, `get_closed_trades`, `web_search`), 도구 호출 루프
 - `server.js`의 `/api/chat`: 답변을 SSE로 흘려 보냅니다.
 
 ## 테스트
@@ -219,6 +223,7 @@ npm test
 
 Node 내장 테스트(`node:test`)를 써서 별도 패키지가 필요 없습니다. GitHub Actions 가 PR 과 master push 마다 Node 22·24 에서 자동으로 돌립니다(`.github/workflows/test.yml`).
 
+- `test/sec.test.js`: 미국 종목 지표 계산(최근 4개 분기, 적자, 자본 마이너스, 오래된 공시, ADR), SEC 요청 간격과 기억
 - `test/totp.test.js`: RFC 6238 테스트 벡터, 허용 시간 범위
 - `test/market.test.js`: 국내·미국 장 구간, 서머타임, 휴장 판정, 실제 키움 거절 문구 분류
 - `test/autotrade.test.js`: 자동매매 모의 실행. 규칙 검증, 조건 도달 시 매수·익절 매도, 장부·수수료·실현손익, 정규장 외 미평가, 예산 부족, 재시작 후 중복 방지, 자동 정지와 재개, 실전용 지정가 계산
