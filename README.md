@@ -200,7 +200,7 @@ Google Authenticator, Microsoft Authenticator 같은 OTP 앱(TOTP, 30초·6자�
 
 ## AI 챗봇
 
-모든 화면 오른쪽 아래의 **AI** 버튼을 누르면 채팅 창이 열립니다. 계좌, 시세, 차트, 순위, 관심종목, 매매 메모, 판 거래를 직접 조회해서 답합니다. 예: "내 포트폴리오 요약해줘", "이 종목 최근 추세 어때?", "오늘 코스닥 거래대금 상위 알려줘", "이 종목 내가 왜 샀지?", "최근에 판 것들 계획대로 팔았어?".
+모든 화면 오른쪽 아래의 **AI** 버튼을 누르면 채팅 창이 열립니다. 계좌, 시세, 기본 지표(PER·PBR·ROE), 차트, 순위, 관심종목, 매매 메모, 판 거래를 직접 조회해서 답합니다. 예: "내 포트폴리오 요약해줘", "이 종목 최근 추세 어때?", "오늘 코스닥 거래대금 상위 알려줘", "이 종목 내가 왜 샀지?", "최근에 판 것들 계획대로 팔았어?".
 
 - `.env`에 `DEEPSEEK_API_KEY` 또는 `OPENAI_API_KEY`를 넣으면 켜집니다. 둘 다 있으면 `CHAT_PROVIDER`로 고르고, 모델은 `CHAT_MODEL`로 바꿉니다(기본 `deepseek-chat`, `gpt-5-mini`). OpenAI 추론 강도는 `CHAT_REASONING_EFFORT`로 정하며, 도구와 추론을 함께 쓰지 못하는 모델은 자동으로 추론을 끄고 다시 요청합니다.
 - `TAVILY_API_KEY` 또는 `BRAVE_API_KEY`를 넣으면 웹 검색(뉴스 등)도 씁니다. DeepSeek API에는 검색 기능이 없어서 별도 검색 API를 도구로 붙였습니다.
@@ -212,7 +212,7 @@ Google Authenticator, Microsoft Authenticator 같은 OTP 앱(TOTP, 30초·6자�
 구성:
 - `llm.js`: OpenAI Chat Completions 호환 공급자 클래스. `ChatProvider`를 바탕으로 `DeepSeekProvider`와 `OpenAIProvider`가 요청 옵션 차이만 바꿉니다. 외부 패키지 없이 스트리밍을 처리합니다.
 - `websearch.js`: 웹 검색 클래스 (`TavilySearch`, `BraveSearch`)
-- `chat.js`: 시스템 프롬프트, 조회 도구(`search_stock`, `get_quote`, `get_chart_summary`, `get_ranking`, `get_watchlist`, `get_trade_memos`, `get_closed_trades`, `web_search`), 도구 호출 루프
+- `chat.js`: 시스템 프롬프트, 조회 도구(`search_stock`, `get_quote`, `get_fundamentals`, `get_chart_summary`, `get_ranking`, `get_watchlist`, `get_trade_memos`, `get_closed_trades`, `web_search`), 도구 호출 루프
 - `server.js`의 `/api/chat`: 답변을 SSE로 흘려 보냅니다.
 
 ## 테스트

@@ -2045,7 +2045,7 @@ function md(src) {
 
 function renderChat() {
   if (!chatMsgs.length) {
-    const chips = ['내 포트폴리오 요약해줘', '이 종목 최근 추세 어때?', '오늘 코스닥 거래대금 상위 알려줘', '수익률 제일 나쁜 종목은?', '보유 종목 산 이유 정리해줘'];
+    const chips = ['내 포트폴리오 요약해줘', '이 종목 최근 추세 어때?', '오늘 코스닥 거래대금 상위 알려줘', '수익률 제일 나쁜 종목은?', '보유 종목 산 이유 정리해줘', '보유 종목 PER·ROE 비교해줘'];
     if (chatInfo?.webSearch) chips.push('보유 종목 관련 최근 뉴스 찾아줘');
     chatLog.innerHTML = chatInfo && !chatInfo.enabled
       ? `<div class="chat-empty">${esc(chatInfo.reason || '채팅이 꺼져 있습니다.')}</div>`

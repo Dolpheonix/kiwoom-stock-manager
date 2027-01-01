@@ -160,3 +160,23 @@ test('판 거래 도구: 손익과 메모, 취소한 주문 표시, 조회 오�
   assert.match(out.trades[0].buyMemos[0].cancelled, /취소/);
   assert.equal(out.errors.dom, '국내 실패');
 });
+
+test('지표 도구: 여러 종목을 한 번에, 일부가 실패해도 나머지는 답함', async () => {
+  const getQuote = async (market, code) => {
+    if (code === 'BAD') throw new Error('시세 없음');
+    return { market, code, name: code, curPrice: 100, volume: 5, fundamentals: { per: 10 } };
+  };
+  const { out, events } = await runTool('get_fundamentals', { stocks: [{ market: 'us', code: 'NVDA' }, { market: 'dom', code: 'A005930' }, { market: 'us', code: 'BAD' }, { market: 'dom', code: '../x' }, null] }, { getQuote });
+  assert.deepEqual(out.items.slice(0, 3), [
+    { market: 'us', code: 'NVDA', name: 'NVDA', curPrice: 100, fundamentals: { per: 10 } },
+    { market: 'dom', code: '005930', name: '005930', curPrice: 100, fundamentals: { per: 10 } },
+    { market: 'us', code: 'BAD', error: '시세 없음' },
+  ]);
+  assert.match(out.items[3].error, /형식/);
+  assert.equal(out.items.length, 5);
+  assert.equal(events.find((e) => e.type === 'tool').label, '지표 조회: NVDA, A005930, BAD, ../x');
+  const many = await runTool('get_fundamentals', { stocks: Array.from({ length: 20 }, () => ({ market: 'us', code: 'NVDA' })) }, { getQuote });
+  assert.equal(many.out.items.length, 15);
+  assert.match(many.out.note, /20개 중/);
+  assert.match((await runTool('get_fundamentals', {}, { getQuote })).out.error, /하나 이상/);
+});
