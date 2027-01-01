@@ -41,7 +41,9 @@ class MarketClock {
 }
 
 // ---------- 국내 (KRX, 한국 시간) ----------
-// 이 앱은 KRX 지정가/시장가만 주문하므로 주문 가능 = 장전 동시호가~정규장 마감 (08:30~15:30)
+// 시간표 출처: 키움 이용가이드 '주식시장별매매' (2027-01-01 확인)
+// 정규장 주문은 08:20~15:30 에 접수한다. 애프터마켓(16:00~20:00, 2026-09-14 개설)은 지정가를 받지만
+// 이 앱의 주문이 접수되는지는 확인하지 못해 canOrder 를 null(불확실)로 둔다.
 function krxSession(now) {
   const t = zoned(now, 'Asia/Seoul');
   const m = t.hour * 60 + t.minute;
@@ -55,22 +57,26 @@ function krxSession(now) {
   };
   if (weekend) return { ...base, state: 'closed', label: '휴장(주말)', open: false, regular: false, canOrder: false, next: { label: '개장', at: nextOpen() } };
   const seg = [
-    [0, 510, 'closed', '장 시작 전', false, false, { label: '장전 동시호가', at: at(8, 30) }],
+    [0, 500, 'closed', '장 시작 전', false, false, { label: '주문 접수', at: at(8, 20) }],
+    [500, 510, 'pre', '장전 주문 접수', false, true, { label: '개장', at: at(9, 0) }],
     [510, 540, 'pre', '장전 동시호가', false, true, { label: '개장', at: at(9, 0) }],
     [540, 920, 'open', '정규장', true, true, { label: '마감 동시호가', at: at(15, 20) }],
     [920, 930, 'closing', '마감 동시호가', true, true, { label: '마감', at: at(15, 30) }],
     [930, 940, 'closed', '장 마감', false, false, { label: '장후 시간외', at: at(15, 40) }],
-    [940, 960, 'after', '장후 시간외', false, false, { label: '시간외 단일가', at: at(16, 0) }],
-    [960, 1080, 'after', '시간외 단일가', false, false, { label: '시간외 종료', at: at(18, 0) }],
-    [1080, 1440, 'closed', '장 마감', false, false, null],
+    [940, 960, 'after', '장후 시간외', false, false, { label: '애프터마켓', at: at(16, 0) }],
+    [960, 1200, 'after', '애프터마켓', false, null, { label: '애프터 종료', at: at(20, 0) }],
+    [1200, 1440, 'closed', '장 마감', false, false, null],
   ].find(([a, b]) => m >= a && m < b);
   const [, , state, label, regular, canOrder, next] = seg;
-  const note = state === 'after' ? '시간외 주문 유형은 이 앱에서 지원하지 않습니다.' : undefined;
+  const note = canOrder === null ? '애프터마켓은 시장가 주문을 받지 않습니다. 지정가도 이 앱에서 접수되는지는 확인되지 않았습니다.'
+    : state === 'after' ? '시간외 주문 유형은 이 앱에서 지원하지 않습니다.' : undefined;
   return { ...base, state, label, open: state !== 'closed', regular, canOrder, next: next || { label: '개장', at: nextOpen() }, note };
 }
 
 // ---------- 미국 (뉴욕 시간) ----------
 // 정규장 09:30~16:00, 프리마켓 04:00~09:30, 애프터마켓 16:00~20:00 (뉴욕 시간)
+// 주간거래: 전날 20:30~04:00 (한국 시간 10:30~18:00, 서머타임 09:30~17:00. 키움 해외주식 FAQ, 2027-01-01 확인)
+// 거래일 기준이라 일요일 저녁에 시작하고 금요일 저녁에는 없다.
 function usSession(now) {
   const tz = 'America/New_York';
   const t = zoned(now, tz);
@@ -83,13 +89,16 @@ function usSession(now) {
     while ([0, 6].includes((t.weekday + add) % 7)) add++;
     return at(9, 30, weekend || m >= 570 ? add : 0);
   };
+  const ext = '정규장 밖에서는 거래가 적어 가격 차이가 클 수 있습니다. 이 앱의 주문이 이 시간에 접수되는지는 확인되지 않았습니다.';
+  const day = (addDays) => ({ ...base, state: 'day', label: '주간거래', open: true, regular: false, canOrder: null, note: ext, next: { label: '프리마켓', at: at(4, 0, addDays) } });
+  if (m >= 1230 && t.weekday <= 4) return day(1);  // 일~목요일 저녁 = 다음 거래일의 주간거래
   if (weekend) return { ...base, state: 'closed', label: '휴장(주말)', open: false, regular: false, canOrder: false, next: { label: '정규장 개장', at: nextOpen() } };
-  const ext = '프리·애프터마켓 주문 가능 여부는 증권사 설정에 따릅니다.';
-  if (m < 240) return { ...base, state: 'closed', label: '장 마감', open: false, regular: false, canOrder: false, next: { label: '프리마켓', at: at(4, 0) } };
+  if (m < 240) return day(0);
   if (m < 570) return { ...base, state: 'pre', label: '프리마켓', open: true, regular: false, canOrder: null, note: ext, next: { label: '정규장 개장', at: at(9, 30) } };
   if (m < 960) return { ...base, state: 'open', label: '정규장', open: true, regular: true, canOrder: true, next: { label: '마감', at: at(16, 0) } };
   if (m < 1200) return { ...base, state: 'after', label: '애프터마켓', open: true, regular: false, canOrder: null, note: ext, next: { label: '애프터 종료', at: at(20, 0) } };
-  return { ...base, state: 'closed', label: '장 마감', open: false, regular: false, canOrder: false, next: { label: '정규장 개장', at: nextOpen() } };
+  const next = t.weekday === 5 ? { label: '정규장 개장', at: nextOpen() } : { label: '주간거래', at: at(20, 30) };
+  return { ...base, state: 'closed', label: '장 마감', open: false, regular: false, canOrder: false, next };
 }
 
 // ---------- 시간대 도우미 ----------
