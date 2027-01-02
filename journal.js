@@ -6,12 +6,13 @@
 //  - 조회 기간 제한(국내 손익 3개월, 미국 6개월) 때문에 90일씩 나눠 본다. page 0 이 최근 90일
 //  - 영웅문 등 이 앱 밖에서 낸 주문과 거래도 나온다
 
-const { tradeDay, normNo } = require('./memo');
+const { tradeDay, normNo, TAGS } = require('./memo');
 
 const PAGE_DAYS = 90;
 const MAX_PAGE = 20;
 const CACHE_MS = 5 * 60_000;
 const DOM_DAYS_MAX = 30; // 국내 주문을 하루씩 조회할 최대 일수 (키움 호출 제한 보호)
+const REVIEW_PAGES = 4;  // 돌아보기: 최근 360일까지
 const DAY_MS = 24 * 3600_000;
 
 const num = (v) => { const x = Number(String(v ?? '').replace(/[,\s]/g, '')); return Number.isFinite(x) ? x : 0; };
@@ -34,7 +35,7 @@ function resultOf({ ordQty, filledQty, remainQty, modified }) {
 }
 
 class Journal {
-  // deps: { callTr, memos, orders, getPortfolio, pause }
+  // deps: { callTr, memos, orders, getPortfolio, markCancelled, pause }
   constructor(deps) {
     this.d = deps;
     this.pause = deps.pause ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -113,6 +114,34 @@ class Journal {
       qty: abs(x.sell_qty), buyPrice: abs(x.avg_buy_uv), sellPrice: abs(x.avg_sell_uv),
       pl: num(x.pl_amt), plRate: num(x.pl_rt), fee: abs(x.cmsn_tax), plKrw: num(x.krw_chg_pl_amt),
     })));
+  }
+
+  // ---------- 돌아보기: 산 이유별, 계획대로 했는지별 손익 ----------
+  async review() {
+    const memos = this.d.markCancelled ? this.d.markCancelled(this.memosByDay()) : this.memosByDay();
+    const cancelled = new Set(memos.filter((m) => m.cancelled).map((m) => m.id));
+    // 첫 메모보다 먼저 판 거래에는 메모가 있을 수 없으므로, 첫 메모가 있는 기간까지만 조회
+    const first = memos.length ? tradeDay(memos[memos.length - 1]) : '';
+    const items = [], errors = {};
+    let start, end;
+    for (let page = 0; page < REVIEW_PAGES; page++) {
+      if (page && (!first || periodOf(page).end < first)) break;
+      const r = await this.trades(page);
+      items.push(...r.items);
+      Object.assign(errors, r.errors);
+      start = r.start; end ??= r.end;
+    }
+    const rows = items.map((t) => ({
+      ...t,
+      reason: reasonOf(t.buyMemos.filter((m) => !cancelled.has(m.id))),
+      planned: t.sellMemos.find((m) => m.asPlanned !== undefined && !cancelled.has(m.id))?.asPlanned,
+    }));
+    return {
+      start, end, errors, total: rows.length,
+      withReason: rows.filter((t) => t.reason).length, withPlan: rows.filter((t) => t.planned !== undefined).length,
+      byReason: groupResults(rows, (t) => t.reason, TAGS.buy),
+      byPlan: groupResults(rows, (t) => t.planned, [true, false]),
+    };
   }
 
   // ---------- 들고 있는 종목 ----------
@@ -199,6 +228,22 @@ class Journal {
     }
     return { rows, skippedDays: list.length > DOM_DAYS_MAX };
   }
+}
+
+// 한 거래의 산 이유 하나. 판 날에 가장 가까운 매수 메모의 태그를 쓰되, '추가매수'는 그전에 적은 이유가 있으면 그것을 쓴다
+function reasonOf(buyMemos) {
+  const tags = buyMemos.map((m) => m.tag).filter(Boolean);
+  return tags.find((t) => t !== '추가매수') ?? tags[0];
+}
+
+// keys 순서대로 묶고, 적지 않은 거래(key: null)는 맨 뒤. 원화와 달러는 더할 수 없어 손익은 시장별로, 수익률은 거래마다 같은 비중으로 평균
+function groupResults(rows, keyOf, keys) {
+  return [...keys, undefined].map((key) => {
+    const list = rows.filter((t) => keyOf(t) === key);
+    const pl = {};
+    for (const t of list) pl[t.market] = (pl[t.market] || 0) + t.pl;
+    return { key: key ?? null, count: list.length, wins: list.filter((t) => t.pl > 0).length, avgRate: list.reduce((a, t) => a + t.plRate, 0) / (list.length || 1), pl };
+  }).filter((g) => g.count);
 }
 
 function brokerRow(market, day, x) {

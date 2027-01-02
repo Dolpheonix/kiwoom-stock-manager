@@ -905,7 +905,7 @@ async function handleOrder(req, res, url) {
 // ---------- 매매 메모 ----------
 const memos = new MemoStore({ mode: MODE });
 const memoHits = [];
-const journal = new Journal({ callTr, memos, orders, getPortfolio: getPortfolioCached });
+const journal = new Journal({ callTr, memos, orders, getPortfolio: getPortfolioCached, markCancelled });
 const publicOrders = (r) => ({ ...r, items: r.items.map((o) => ({ ...o, ip: undefined })) });
 
 async function handleJournal(req, res, url) {
@@ -914,6 +914,7 @@ async function handleJournal(req, res, url) {
   try {
     if (url.searchParams.get('fresh') === '1') journal.clearCache();
     if (url.pathname === '/api/journal/trades') return json(200, await journal.trades(url.searchParams.get('page')));
+    if (url.pathname === '/api/journal/review') return json(200, await journal.review());
     if (url.pathname === '/api/journal/holdings') return json(200, await journal.holdings());
     return json(404, { error: '없는 주소입니다.' });
   } catch (e) {
