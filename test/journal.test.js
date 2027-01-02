@@ -119,6 +119,41 @@ test('국내 지난 주문: 거래한 날과 앱에서 주문한 날만 하루�
   assert.equal(calls.filter(([id]) => id === 'kt00007').length, 2); // 다시 봐도 재조회하지 않음
 });
 
+test('돌아보기: 산 이유별, 계획대로 했는지별로 묶음', async () => {
+  const { journal, memos, calls } = setup({
+    ust21530: (b) => ({ result_list: b.end_dt === raw(0) ? [usPl({ stk_cd: 'AAA', pl_amt: '100', pl_rt: '10' }), usPl({ stk_cd: 'BBB', pl_amt: '-50', pl_rt: '-20' }), usPl({ stk_cd: 'CCC', pl_amt: '7', pl_rt: '1' })] : [] }),
+    ka10073: (b) => ({ dt_stk_rlzt_pl: b.end_dt === raw(0) ? [{ dt: raw(3), stk_cd: 'A005930', stk_nm: '삼성전자', cntr_qty: '1', buy_uv: '90000', cntr_pric: '99000', tdy_sel_pl: '9000', pl_rt: '10' }] : [] }),
+  });
+  const buy = (code, ago, tag, market = 'us') => memos.addManual({ market, code, side: 'buy', tradeDate: ymd(ago), memo: { tag } });
+  const sell = (code, ago, asPlanned, market = 'us') => memos.addManual({ market, code, side: 'sell', tradeDate: ymd(ago), memo: { asPlanned } });
+  buy('AAA', 100, '실적'); buy('AAA', 20, '추가매수'); sell('AAA', 5, true);
+  buy('BBB', 40, '저평가'); buy('BBB', 10, '실적'); sell('BBB', 5, false);
+  buy('005930', 10, '추가매수', 'dom'); sell('005930', 3, true, 'dom');
+  const wrong = buy('CCC', 10, '뉴스');
+  journal.d.markCancelled = (list) => list.map((m) => ({ ...m, cancelled: m.id === wrong.id }));
+  const r = await journal.review();
+  assert.deepEqual([r.total, r.withReason, r.withPlan, r.errors], [4, 3, 3, {}]);
+  assert.deepEqual(r.byReason, [
+    { key: '실적', count: 2, wins: 1, avgRate: -5, pl: { us: 50 } },
+    { key: '추가매수', count: 1, wins: 1, avgRate: 10, pl: { dom: 9000 } },
+    { key: null, count: 1, wins: 1, avgRate: 1, pl: { us: 7 } },
+  ]);
+  assert.deepEqual(r.byPlan, [
+    { key: true, count: 2, wins: 2, avgRate: 10, pl: { us: 100, dom: 9000 } },
+    { key: false, count: 1, wins: 0, avgRate: -20, pl: { us: -50 } },
+    { key: null, count: 1, wins: 1, avgRate: 1, pl: { us: 7 } },
+  ]);
+  // 첫 메모가 100일 전이라 90일씩 두 번만 조회
+  assert.equal(calls.filter(([id]) => id === 'ust21530').length, 2);
+});
+
+test('돌아보기: 메모가 없으면 최근 90일만 조회', async () => {
+  const { journal, calls } = setup({ ust21530: { result_list: [usPl()] } });
+  const r = await journal.review();
+  assert.deepEqual([r.total, r.withReason, r.byReason.map((g) => g.key)], [1, 0, [null]]);
+  assert.equal(calls.filter(([id]) => id === 'ust21530').length, 1);
+});
+
 test('들고 있는 종목: 매수 메모를 붙임', async () => {
   const { journal, memos } = setup({ portfolio: { domestic: { error: '조회 실패' }, us: { holdings: [{ code: 'ORCL', name: '오라클', qty: 6, avgPrice: 116.65, curPrice: 120, profit: 20, profitRate: 2.9 }] } } });
   memos.addManual({ market: 'us', code: 'ORCL', side: 'buy', memo: { wrongIf: '100 아래' } });

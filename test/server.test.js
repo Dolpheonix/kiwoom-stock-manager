@@ -161,6 +161,9 @@ test('서버 통합', async (t) => {
     assert.deepEqual(us.map((x) => [x.side, x.channel, x.memo?.tag]), [['sell', '영웅문S#', '목표 도달'], ['buy', '영웅문S#', undefined]]);
     assert.deepEqual((await trades('?page=1')).items, []);
     assert.equal((await (await s.get('/api/journal/holdings')).json()).items[0].code, '005930');
+    const review = await (await s.get('/api/journal/review')).json();
+    assert.equal(review.total, 1);
+    assert.equal(review.byReason[0].pl.us, 101.3);
     assert.equal((await s.post('/api/journal/trades', {})).status, 405);
   });
 

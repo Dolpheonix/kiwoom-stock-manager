@@ -395,12 +395,12 @@
     </section>
 
     <section class="view" data-view="journal" hidden>
-      <div class="tabs" id="journal-tabs"><button data-tab="trades" class="on">판 거래</button><button data-tab="hold">들고 있는 종목</button></div>
+      <div class="tabs" id="journal-tabs"><button data-tab="trades" class="on">판 거래</button><button data-tab="hold">들고 있는 종목</button><button data-tab="review">돌아보기</button></div>
       <h2><small id="journal-sum"></small></h2>
       <div class="od-err" id="journal-err"></div>
       <section class="table-card"><div class="table-scroll"><table id="journal"><tbody><tr><td class="empty">불러오는 중…</td></tr></tbody></table></div></section>
       <div class="pager" id="journal-pager"></div>
-      <p class="cash-note">줄을 누르면 메모를 보고 쓸 수 있습니다. 손익은 키움이 계산한 확정 손익이며 날짜와 종목별로 묶여 나옵니다. 여러 번 나눠 산 종목은 그전에 쓴 매수 메모를 모두 보여 줍니다.</p>
+      <p class="cash-note" id="journal-note">줄을 누르면 메모를 보고 쓸 수 있습니다. 손익은 키움이 계산한 확정 손익이며 날짜와 종목별로 묶여 나옵니다. 여러 번 나눠 산 종목은 그전에 쓴 매수 메모를 모두 보여 줍니다.</p>
     </section>
 
     <section class="view" data-view="auto" hidden>
@@ -1699,17 +1699,22 @@ async function loadPastOrders() {
 
 // ---------- 매매 일지 ----------
 let jTab = 'trades', jPage = 0, jData = null;
+const J_NOTES = {
+  trades: document.getElementById('journal-note').textContent,
+  review: '한 거래는 산 이유 하나에만 셉니다. 메모가 여러 개면 판 날에 가장 가까운 매수 메모의 태그를 쓰고, "추가매수"는 그전에 적은 다른 이유가 있으면 그 이유로 셉니다. 취소한 주문의 메모는 뺍니다. 평균 수익률은 금액과 상관없이 거래마다 똑같이 반영합니다. 건수가 적으면 우연일 수 있습니다.',
+};
 async function loadJournal() {
   const tab = jTab, page = jPage, el = document.getElementById('journal');
   document.querySelectorAll('#journal-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   let r;
-  try { r = await getJson(tab === 'trades' ? `/api/journal/trades?page=${page}${takeFresh()}` : `/api/journal/holdings?x=1${takeFresh()}`); }
+  document.getElementById('journal-note').textContent = J_NOTES[tab] || J_NOTES.trades;
+  try { r = await getJson(tab === 'trades' ? `/api/journal/trades?page=${page}${takeFresh()}` : `/api/journal/${tab === 'hold' ? 'holdings' : 'review'}?x=1${takeFresh()}`); }
   catch (e) { if (tab === jTab) el.innerHTML = `<tbody><tr><td class="error">매매 일지 조회 실패: ${esc(e.message)}</td></tr></tbody>`; return; }
   if (tab !== jTab || page !== jPage) return;
   jData = r;
   const errs = partErrors(r.errors);
   document.getElementById('journal-err').textContent = errs ? `일부 조회 안 됨 — ${errs}` : '';
-  (tab === 'trades' ? renderTrades : renderJournalHoldings)(el, r);
+  ({ trades: renderTrades, hold: renderJournalHoldings, review: renderReview })[tab](el, r);
 }
 const signedAmt = (market, n) => `<span class="${cls(n)}">${n > 0 ? '+' : n < 0 ? '-' : ''}${fmtAmt(market, Math.abs(n))}</span>`;
 const memoShort = (list) => (list.length ? esc([list[0].tag, list[0].why].filter(Boolean).join(' · ') || '메모 보기') + (list.length > 1 ? ` 외 ${list.length - 1}` : '') : '+ 메모');
@@ -1742,6 +1747,16 @@ function renderJournalHoldings(el, r) {
       <td>${fmtPx(h.market, h.avgPrice)} → ${fmtPx(h.market, h.curPrice)}</td><td>${memoBtn(h.buyMemos)}</td>${cell(last('wrongIf'))}${cell(last('exitPlan'))}</tr>`;
   }).join('')}</tbody>` : '<tbody><tr><td class="empty">보유 종목이 없습니다.</td></tr></tbody>';
   el.querySelectorAll('.jrow').forEach((tr) => tr.addEventListener('click', () => { const h = r.items[tr.dataset.i]; openMemo({ market: h.market, code: h.code, name: h.name }); }));
+}
+function renderReview(el, r) {
+  document.getElementById('journal-pager').hidden = true;
+  const few = Math.min(r.withReason, r.withPlan) < 10;
+  document.getElementById('journal-sum').textContent = `${r.start} ~ ${r.end} · 판 거래 ${r.total}건 · 산 이유를 쓴 거래 ${r.withReason}건 · 계획대로였는지 쓴 거래 ${r.withPlan}건${r.total && few ? ' · 10건쯤 쌓인 뒤에 비교해 보세요' : ''}`;
+  const part = (title, rows, label) => `<thead><tr><th class="nosort">${title}</th><th class="nosort">거래</th><th class="nosort">이익 본 거래</th><th class="nosort">평균 수익률</th><th class="nosort">손익 합계</th></tr></thead><tbody>${rows.map((g) => `<tr>
+      <td>${g.key === null ? '<span class="code">적지 않음</span>' : esc(label(g.key))}</td><td>${g.count}건</td><td>${g.wins}건${sub(Math.round(g.wins / g.count * 100) + '%')}</td><td>${pct(g.avgRate)}</td>
+      <td>${['us', 'dom'].filter((m) => g.pl[m] !== undefined).map((m) => signedAmt(m, g.pl[m])).join('<br>')}</td></tr>`).join('')}</tbody>`;
+  el.innerHTML = r.total ? part('산 이유', r.byReason, (k) => k) + part('계획대로였나', r.byPlan, (k) => (k ? '예' : '아니오'))
+    : '<tbody><tr><td class="empty">이 기간에 판 거래가 없습니다.</td></tr></tbody>';
 }
 document.querySelectorAll('#journal-tabs button').forEach((b) => b.addEventListener('click', () => {
   jTab = b.dataset.tab;
